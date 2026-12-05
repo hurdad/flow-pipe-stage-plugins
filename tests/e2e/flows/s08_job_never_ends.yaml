@@ -1,0 +1,23 @@
+# Job whose source never finishes (nats_source): stopped by SIGTERM, the
+# runtime must exit 143 (128 + SIGTERM), records received so far written.
+name: e2e-s08-job-sigterm
+execution:
+  mode: EXECUTION_MODE_JOB
+queues:
+  - name: records
+    capacity: 16
+stages:
+  - name: nats_in
+    type: nats_source
+    threads: 1
+    output_queue: records
+    config:
+      url: nats://nats:4222
+      subject: e2e.s08
+      poll_timeout_ms: 200
+  - name: file_out
+    type: file_sink
+    threads: 1
+    input_queue: records
+    config:
+      path: /data/s08/out.txt

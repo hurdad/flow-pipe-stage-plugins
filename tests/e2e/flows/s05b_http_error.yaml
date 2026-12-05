@@ -1,0 +1,24 @@
+# nats_source -> http_sink against a receiver answering 500: a non-2xx
+# status must fail the flow (exit 1), not drop the record.
+name: e2e-s05b-http-error
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: records
+    capacity: 16
+stages:
+  - name: nats_in
+    type: nats_source
+    threads: 1
+    output_queue: records
+    config:
+      url: nats://nats:4222
+      subject: e2e.s05b
+      poll_timeout_ms: 200
+  - name: http_out
+    type: http_sink
+    threads: 1
+    input_queue: records
+    config:
+      url: http://driver:8086/fail
+      timeout_ms: 3000

@@ -1,0 +1,27 @@
+# kafka_source (e2e-k3, 1 partition, group e2e-k3) -> redis_stream_sink.
+# Also used for the consumer-group resume scenario (runtime restarted).
+name: e2e-k3-kafka-to-redis
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: records
+    capacity: 1024
+stages:
+  - name: kafka_in
+    type: kafka_source
+    threads: 1
+    output_queue: records
+    config:
+      brokers: kafka:9092
+      topic: e2e-k3
+      group_id: e2e-k3
+      auto_offset_reset: earliest
+      poll_timeout_ms: 200
+  - name: redis_out
+    type: redis_stream_sink
+    threads: 1
+    input_queue: records
+    config:
+      host: redis
+      port: 6379
+      stream: e2e:k3

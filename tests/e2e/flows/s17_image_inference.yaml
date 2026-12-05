@@ -1,0 +1,51 @@
+# nats_source (encoded PNGs) -> opencv_resize_letterbox_transform (4x4 PNG)
+# -> opencv_dnn_inference_transform (hand-built ONNX Relu model, the one
+# tests/io uses) -> nats_sink (JSON per image).
+name: e2e-s17-image-inference
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: encoded
+    capacity: 64
+  - name: resized
+    capacity: 64
+  - name: inferred
+    capacity: 64
+stages:
+  - name: images_in
+    type: nats_source
+    threads: 1
+    output_queue: encoded
+    config:
+      url: nats://nats:4222
+      subject: e2e.s17.images
+      poll_timeout_ms: 200
+  - name: letterbox
+    type: opencv_resize_letterbox_transform
+    threads: 1
+    input_queue: encoded
+    output_queue: resized
+    config:
+      output_width: 4
+      output_height: 4
+      interpolation: INTERPOLATION_AREA
+      output_format: .png
+  - name: inference
+    type: opencv_dnn_inference_transform
+    threads: 1
+    input_queue: resized
+    output_queue: inferred
+    config:
+      model_path: /data/s17/relu.onnx
+      input_width: 4
+      input_height: 4
+      scale: 0.003921568627
+      input_name: input
+      output_names: [out]
+  - name: json_out
+    type: nats_sink
+    threads: 1
+    input_queue: inferred
+    config:
+      url: nats://nats:4222
+      subject: e2e.s17.out

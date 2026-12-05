@@ -1,0 +1,24 @@
+# tcp_source -> nats_sink. The driver writes newline-delimited records over
+# one TCP connection; tcp_source emits whatever each recv() returns (no
+# framing), so the check concatenates the NATS messages and splits lines.
+name: e2e-s01-tcp-to-nats
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: records
+    capacity: 1024
+stages:
+  - name: tcp_in
+    type: tcp_source
+    threads: 1
+    output_queue: records
+    config:
+      port: 7001
+      poll_timeout_ms: 200
+  - name: nats_out
+    type: nats_sink
+    threads: 1
+    input_queue: records
+    config:
+      url: nats://nats:4222
+      subject: e2e.s01

@@ -1,0 +1,43 @@
+# Streaming file stages:
+#   tcp_source -> file_sink (gzip, append: false): every payload of the run
+#                 is kept (truncated once, at the first payload)
+#   file_source (gzip input, COMPRESSION_AUTO by extension) -> file_sink
+#                 (append: true, onto a file the driver pre-fills)
+name: e2e-s14-stream-files
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: from_tcp
+    capacity: 1024
+  - name: from_file
+    capacity: 16
+stages:
+  - name: tcp_in
+    type: tcp_source
+    threads: 1
+    output_queue: from_tcp
+    config:
+      port: 7014
+      poll_timeout_ms: 200
+  - name: gz_out
+    type: file_sink
+    threads: 1
+    input_queue: from_tcp
+    config:
+      path: /data/s14/tcp.out.gz
+      append: false
+      compression: COMPRESSION_GZIP
+  - name: file_in
+    type: file_source
+    threads: 1
+    output_queue: from_file
+    config:
+      path: /data/s14/input.txt.gz
+      compression: COMPRESSION_AUTO
+  - name: append_out
+    type: file_sink
+    threads: 1
+    input_queue: from_file
+    config:
+      path: /data/s14/appended.txt
+      append: true

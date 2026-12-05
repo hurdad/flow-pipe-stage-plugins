@@ -1,0 +1,6 @@
+# pyarrow matching the plugins' Arrow C++ release (26.0.1): generates and
+# verifies the all-types Parquet/ORC/CSV data of scenarios a07/a08.
+# Installed with --require-hashes; pyarrow 26 has no required dependencies.
+pyarrow==26.0.1 \
+    --hash=sha256:7ae48ab53610b85e004b03bccff593fbdf22186d0ab48ed42c90797915dac814 \
+    --hash=sha256:0044cb9303c3ae082cc52a2493312109c955bcfa84e87be768736f7d6d8f6257

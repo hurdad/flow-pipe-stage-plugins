@@ -1,0 +1,71 @@
+# Unix-domain sockets in the runtime's tmpfs /tmp (the only writable path of
+# the read-only root filesystem), both ends inside this one runtime:
+#   tcp_source :7013 -> tcp_sink /tmp/e2e-tcp.sock -> tcp_source /tmp/e2e-tcp.sock -> file_sink
+#   udp_source :7013 -> udp_sink /tmp/e2e-udp.sock -> udp_source /tmp/e2e-udp.sock -> file_sink
+# The unix-socket sources are listed first: stages are configured in order
+# and the sinks connect to their socket in configure().
+name: e2e-s13-unix-sockets
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: tcp_a
+    capacity: 1024
+  - name: tcp_b
+    capacity: 1024
+  - name: udp_a
+    capacity: 1024
+  - name: udp_b
+    capacity: 1024
+stages:
+  - name: tcp_unix_in
+    type: tcp_source
+    threads: 1
+    output_queue: tcp_b
+    config:
+      unix_socket_path: /tmp/e2e-tcp.sock
+      poll_timeout_ms: 200
+  - name: udp_unix_in
+    type: udp_source
+    threads: 1
+    output_queue: udp_b
+    config:
+      unix_socket_path: /tmp/e2e-udp.sock
+      poll_timeout_ms: 200
+  - name: tcp_in
+    type: tcp_source
+    threads: 1
+    output_queue: tcp_a
+    config:
+      port: 7013
+      poll_timeout_ms: 200
+  - name: udp_in
+    type: udp_source
+    threads: 1
+    output_queue: udp_a
+    config:
+      port: 7013
+      poll_timeout_ms: 200
+  - name: tcp_unix_out
+    type: tcp_sink
+    threads: 1
+    input_queue: tcp_a
+    config:
+      unix_socket_path: /tmp/e2e-tcp.sock
+  - name: udp_unix_out
+    type: udp_sink
+    threads: 1
+    input_queue: udp_a
+    config:
+      unix_socket_path: /tmp/e2e-udp.sock
+  - name: tcp_file
+    type: file_sink
+    threads: 1
+    input_queue: tcp_b
+    config:
+      path: /data/s13/tcp.out
+  - name: udp_file
+    type: file_sink
+    threads: 1
+    input_queue: udp_b
+    config:
+      path: /data/s13/udp.out

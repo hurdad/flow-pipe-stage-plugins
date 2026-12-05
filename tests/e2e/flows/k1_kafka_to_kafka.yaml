@@ -1,0 +1,32 @@
+# kafka_source (e2e-k1-in, 3 partitions) -> kafka_sink (e2e-k1-out,
+# 3 partitions, partition unset: the partitioner chooses). The records have
+# no key, so librdkafka's default sticky partitioning would put a whole burst
+# on one partition; sticky.partitioning.linger.ms: 0 picks a random
+# partition per record, which is what the scenario checks.
+name: e2e-k1-kafka-to-kafka
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: records
+    capacity: 1024
+stages:
+  - name: kafka_in
+    type: kafka_source
+    threads: 1
+    output_queue: records
+    config:
+      brokers: kafka:9092
+      topic: e2e-k1-in
+      group_id: e2e-k1
+      auto_offset_reset: earliest
+      poll_timeout_ms: 200
+  - name: kafka_out
+    type: kafka_sink
+    threads: 1
+    input_queue: records
+    config:
+      brokers: kafka:9092
+      topic: e2e-k1-out
+      producer_config:
+        acks: all
+        sticky.partitioning.linger.ms: "0"

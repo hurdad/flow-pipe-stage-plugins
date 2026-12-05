@@ -1,0 +1,27 @@
+# redis_stream_source -> file_sink, job mode with a source that never ends is
+# not useful, so this is streaming and stopped with SIGTERM: the drain must
+# write every record already read before the runtime exits 0.
+name: e2e-s19-redis-stream-to-file
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: records
+    capacity: 1024
+stages:
+  - name: redis_in
+    type: redis_stream_source
+    threads: 1
+    output_queue: records
+    config:
+      host: redis
+      port: 6379
+      stream: e2e:s19
+      start_id: "0"
+      block_timeout_ms: 200
+      count: 100
+  - name: file_out
+    type: file_sink
+    threads: 1
+    input_queue: records
+    config:
+      path: /data/s19/out.txt

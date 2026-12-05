@@ -1,0 +1,25 @@
+# Redis restart mid-flow: nats_source -> redis_stream_sink (e2e:s10).
+name: e2e-s10-redis-restart
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: records
+    capacity: 1024
+stages:
+  - name: nats_in
+    type: nats_source
+    threads: 1
+    output_queue: records
+    config:
+      url: nats://nats:4222
+      subject: e2e.s10
+      poll_timeout_ms: 200
+  - name: redis_out
+    type: redis_stream_sink
+    threads: 1
+    input_queue: records
+    config:
+      host: redis
+      port: 6379
+      stream: e2e:s10
+      command_timeout_ms: 2000

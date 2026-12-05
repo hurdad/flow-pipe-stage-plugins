@@ -1,0 +1,29 @@
+# redis_stream_source -> nats_jetstream_sink. start_id "0" reads the entries
+# the driver added before the runtime started; the sink's publishes are
+# stored in stream E2E_S04 (subject e2e.s04.out), created by the driver.
+name: e2e-s04-redis-stream-to-jetstream
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: records
+    capacity: 1024
+stages:
+  - name: redis_in
+    type: redis_stream_source
+    threads: 1
+    output_queue: records
+    config:
+      host: redis
+      port: 6379
+      stream: e2e:s04
+      start_id: "0"
+      block_timeout_ms: 200
+      count: 50
+      field_name: data
+  - name: js_out
+    type: nats_jetstream_sink
+    threads: 1
+    input_queue: records
+    config:
+      url: nats://nats:4222
+      subject: e2e.s04.out

@@ -1,0 +1,23 @@
+# nats_source -> udp_sink -> the driver's UDP receiver.
+name: e2e-s12-nats-to-udp
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: records
+    capacity: 1024
+stages:
+  - name: nats_in
+    type: nats_source
+    threads: 1
+    output_queue: records
+    config:
+      url: nats://nats:4222
+      subject: e2e.s12
+      poll_timeout_ms: 200
+  - name: udp_out
+    type: udp_sink
+    threads: 1
+    input_queue: records
+    config:
+      host: driver
+      port: 7112

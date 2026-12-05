@@ -1,0 +1,24 @@
+# udp_source -> tcp_sink -> the driver's TCP listener (driver:7106, which
+# must be listening before the runtime starts: tcp_sink connects in
+# configure()).
+name: e2e-s06-udp-to-tcp
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: records
+    capacity: 4096
+stages:
+  - name: udp_in
+    type: udp_source
+    threads: 1
+    output_queue: records
+    config:
+      port: 7006
+      poll_timeout_ms: 200
+  - name: tcp_out
+    type: tcp_sink
+    threads: 1
+    input_queue: records
+    config:
+      host: driver
+      port: 7106

@@ -1,0 +1,43 @@
+# A chain across stage families: Arrow IPC payloads travel over NATS.
+#   csv_arrow_source (table, one IPC payload) -> nats_sink (e2e.s18)
+#   nats_source (e2e.s18) -> parquet_arrow_sink
+# The payload contract matches: nats_* carry opaque bytes, the Arrow sinks
+# read an Arrow IPC stream. Streaming, because nats_source never finishes;
+# run.sh stops it with SIGTERM once the Parquet file exists.
+name: e2e-s18-arrow-over-nats
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: table
+    capacity: 4
+  - name: from_nats
+    capacity: 4
+stages:
+  - name: from_nats_in
+    type: nats_source
+    threads: 1
+    output_queue: from_nats
+    config:
+      url: nats://nats:4222
+      subject: e2e.s18
+      poll_timeout_ms: 200
+  - name: csv_in
+    type: csv_arrow_source
+    threads: 1
+    output_queue: table
+    config:
+      path: /data/s18/input.csv
+      output_type: OUTPUT_TYPE_TABLE
+  - name: to_nats
+    type: nats_sink
+    threads: 1
+    input_queue: table
+    config:
+      url: nats://nats:4222
+      subject: e2e.s18
+  - name: parquet_out
+    type: parquet_arrow_sink
+    threads: 1
+    input_queue: from_nats
+    config:
+      path: /data/s18/out.parquet

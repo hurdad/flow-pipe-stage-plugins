@@ -1,0 +1,21 @@
+# Job: file_source -> nats_sink. Must exit 0 once the file is published.
+name: e2e-s07-job-file-to-nats
+execution:
+  mode: EXECUTION_MODE_JOB
+queues:
+  - name: records
+    capacity: 16
+stages:
+  - name: file_in
+    type: file_source
+    threads: 1
+    output_queue: records
+    config:
+      path: /data/s07/input.txt
+  - name: nats_out
+    type: nats_sink
+    threads: 1
+    input_queue: records
+    config:
+      url: nats://nats:4222
+      subject: e2e.s07

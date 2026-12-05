@@ -1,0 +1,35 @@
+# Job: file_source (16x8 red PNG) -> opencv_resize_letterbox_transform
+# (16x16 letterbox, PNG) -> file_sink.
+name: e2e-s16-job-letterbox
+execution:
+  mode: EXECUTION_MODE_JOB
+queues:
+  - name: encoded
+    capacity: 4
+  - name: resized
+    capacity: 4
+stages:
+  - name: image_in
+    type: file_source
+    threads: 1
+    output_queue: encoded
+    config:
+      path: /data/s16/wide.png
+  - name: letterbox
+    type: opencv_resize_letterbox_transform
+    threads: 1
+    input_queue: encoded
+    output_queue: resized
+    config:
+      output_width: 16
+      output_height: 16
+      resize_mode: letterbox
+      interpolation: INTERPOLATION_NEAREST
+      pad_color: [0, 0, 0]
+      output_format: .png
+  - name: image_out
+    type: file_sink
+    threads: 1
+    input_queue: resized
+    config:
+      path: /data/s16/letterboxed.png

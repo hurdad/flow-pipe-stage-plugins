@@ -1,0 +1,26 @@
+# nats_source -> kafka_sink pinned to partition 2 of e2e-k2 (3 partitions).
+name: e2e-k2-nats-to-kafka
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: records
+    capacity: 1024
+stages:
+  - name: nats_in
+    type: nats_source
+    threads: 1
+    output_queue: records
+    config:
+      url: nats://nats:4222
+      subject: e2e.k2
+      poll_timeout_ms: 200
+  - name: kafka_out
+    type: kafka_sink
+    threads: 1
+    input_queue: records
+    config:
+      brokers: kafka:9092
+      topic: e2e-k2
+      partition: 2
+      producer_config:
+        acks: all

@@ -1,0 +1,29 @@
+# nats_jetstream_source -> redis_pubsub_sink. The driver creates stream
+# E2E_S03 (subject e2e.s03.in) before the runtime starts; the stage creates
+# its durable push consumer itself (js_SubscribeSync), delivering from the
+# start of the stream.
+name: e2e-s03-jetstream-to-redis-pubsub
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: records
+    capacity: 1024
+stages:
+  - name: js_in
+    type: nats_jetstream_source
+    threads: 1
+    output_queue: records
+    config:
+      url: nats://nats:4222
+      subject: e2e.s03.in
+      stream_name: E2E_S03
+      durable_name: e2e-s03
+      poll_timeout_ms: 200
+  - name: redis_out
+    type: redis_pubsub_sink
+    threads: 1
+    input_queue: records
+    config:
+      host: redis
+      port: 6379
+      channel: e2e:s03

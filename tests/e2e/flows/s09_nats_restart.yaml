@@ -1,0 +1,42 @@
+# NATS server restart mid-flow, both directions in one runtime:
+#   tcp_source -> nats_sink            (e2e.s09.out: sink reconnect)
+#   nats_source -> redis_stream_sink   (e2e.s09.in: source reconnect)
+name: e2e-s09-nats-restart
+execution:
+  mode: EXECUTION_MODE_STREAMING
+queues:
+  - name: to_nats
+    capacity: 1024
+  - name: from_nats
+    capacity: 1024
+stages:
+  - name: tcp_in
+    type: tcp_source
+    threads: 1
+    output_queue: to_nats
+    config:
+      port: 7009
+      poll_timeout_ms: 200
+  - name: nats_out
+    type: nats_sink
+    threads: 1
+    input_queue: to_nats
+    config:
+      url: nats://nats:4222
+      subject: e2e.s09.out
+  - name: nats_in
+    type: nats_source
+    threads: 1
+    output_queue: from_nats
+    config:
+      url: nats://nats:4222
+      subject: e2e.s09.in
+      poll_timeout_ms: 200
+  - name: redis_out
+    type: redis_stream_sink
+    threads: 1
+    input_queue: from_nats
+    config:
+      host: redis
+      port: 6379
+      stream: e2e:s09

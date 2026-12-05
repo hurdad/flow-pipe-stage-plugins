@@ -1,0 +1,41 @@
+# Job file stages:
+#   file_source (plain) -> file_sink (gzip, append: false, overwrites a stale file)
+#   file_source (gzip, COMPRESSION_GZIP) -> file_sink (append: true)
+name: e2e-s15-job-files
+execution:
+  mode: EXECUTION_MODE_JOB
+queues:
+  - name: plain
+    capacity: 16
+  - name: gz
+    capacity: 16
+stages:
+  - name: plain_in
+    type: file_source
+    threads: 1
+    output_queue: plain
+    config:
+      path: /data/s15/input.txt
+  - name: gz_out
+    type: file_sink
+    threads: 1
+    input_queue: plain
+    config:
+      path: /data/s15/out.txt.gz
+      append: false
+      compression: COMPRESSION_GZIP
+      compression_level: 9
+  - name: gz_in
+    type: file_source
+    threads: 1
+    output_queue: gz
+    config:
+      path: /data/s15/input2.txt.gz
+      compression: COMPRESSION_GZIP
+  - name: append_out
+    type: file_sink
+    threads: 1
+    input_queue: gz
+    config:
+      path: /data/s15/appended.txt
+      append: true
