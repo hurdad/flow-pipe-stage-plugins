@@ -59,6 +59,11 @@ rt_start() {
       return 0
     fi
     if [[ "$(docker inspect -f '{{.State.Running}}' "$RT" 2>/dev/null)" != "true" ]]; then
+      # A short job can start, finish and exit between the log check above
+      # and this one: look at the log again before calling it a failure.
+      if docker logs "$RT" 2>&1 | grep -q "runtime started"; then
+        return 0
+      fi
       say "runtime $RT exited during start-up"
       docker logs "$RT" 2>&1 | tail -n 40
       return 1
@@ -139,12 +144,13 @@ run_job() {
   fi
 }
 
-# tz_known: the plugin image has no tzdata, so the ORC writer cannot write
-# timestamp columns ("Time zone file /usr/share/zoneinfo/GMT does not
-# exist"); orc_arrow_sink logs it and the job still exits 0.
+# tz_known: without tzdata the ORC writer cannot write timestamp columns
+# ("Time zone file /usr/share/zoneinfo/GMT does not exist"); orc_arrow_sink
+# logs it and the job still exits 0. The plugin image installs tzdata, so
+# this only fires if that regresses.
 tz_known() {
   if [[ "$LAST_ERRORS" == *"Time zone file"* ]]; then
-    known "orc_arrow_sink: timestamp columns fail in the plugin image (no tzdata:" \
+    known "orc_arrow_sink: timestamp columns fail (tzdata missing from the image:" \
       "'Time zone file /usr/share/zoneinfo/GMT does not exist'); the sink only logs it," \
       "the job exits 0 and leaves an empty ORC file"
     return 0
@@ -675,7 +681,7 @@ alltypes_scenario() {
       "leaving a CSV without rows: $corrupt"
   fi
   if echo "$out" | grep -q "^timestamp_us .*no output"; then
-    known "orc_arrow_sink cannot write timestamps in the plugin image (no tzdata); logged, exit 0"
+    known "orc_arrow_source cannot read back timestamps outside the nanosecond range (1677..2262); the 9999-12-31 edge value makes the whole file unreadable"
   fi
 }
 
@@ -903,6 +909,13 @@ main() {
     echo "FAIL   driver image build"
     exit 1
   fi
+  # CI runners have little disk: the plugin image's build cache alone can
+  # leave SeaweedFS read-only and generated files empty. E2E_PRUNE=1 drops
+  # the build cache once both images exist.
+  if [[ "${E2E_PRUNE:-0}" == 1 ]]; then
+    docker builder prune -af >/dev/null 2>&1 || true
+  fi
+  say "disk: $(df -h --output=avail,pcent / | tail -n 1 | tr -s ' ')"
   say "starting services (suites: $E2E_SUITES)"
   local svcs=(nats redis driver)
   [[ " $E2E_SUITES " == *" arrow "* ]] && svcs+=(seaweedfs)

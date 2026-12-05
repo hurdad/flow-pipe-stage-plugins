@@ -226,7 +226,7 @@ jobs:
             -e WEED_JWT_FILER_SIGNING_KEY=flowpipe-test-signing-key-not-for-production \
             -v "$GITHUB_WORKSPACE/tests/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro" \
             "$SEAWEEDFS_IMAGE" \
-            server -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+            server -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.volumeSizeLimitMB=256 -volume.max=16 -volume.minFreeSpace=256MiB
           for _ in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8333/healthz >/dev/null; then
               echo "SeaweedFS is up"
@@ -285,9 +285,21 @@ jobs:
     permissions:
       contents: read
     env:
+      E2E_PRUNE: "1"
       FLOW_PIPE_TAG: main-ubuntu26.04
       E2E_SUITES: core arrow
     steps:
+      # The plugin image (flow-pipe dev + Arrow + OpenCV) and its build cache
+      # nearly fill the runner's disk; SeaweedFS then turns read-only and
+      # generated flow files come out empty. Drop toolchains this job never
+      # uses.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell
+          docker system prune -af >/dev/null
+          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -320,10 +332,22 @@ jobs:
     permissions:
       contents: read
     env:
+      E2E_PRUNE: "1"
       FLOW_PIPE_TAG: main-ubuntu26.04
       E2E_KAFKA: "1"
       E2E_SUITES: kafka
     steps:
+      # The plugin image (flow-pipe dev + Arrow + OpenCV) and its build cache
+      # nearly fill the runner's disk; SeaweedFS then turns read-only and
+      # generated flow files come out empty. Drop toolchains this job never
+      # uses.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell
+          docker system prune -af >/dev/null
+          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

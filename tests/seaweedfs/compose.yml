@@ -20,12 +20,15 @@ services:
     # re-pushed tag cannot change what the tests run against.
     image: chrislusf/seaweedfs@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
     # All-in-one: master, volume, filer and the S3 gateway in one process.
+    # Small volumes and an absolute free-space floor: the defaults (30 GiB
+    # volumes, read-only below 1% free) make every upload fail with HTTP 500
+    # InternalError on a CI runner whose disk is nearly full.
     # -s3.config turns on signature checking; without it SeaweedFS accepts any
     # request, and the wrong-secret-key tests would pass for the wrong reason.
     # -ip.bind=0.0.0.0: otherwise SeaweedFS binds the container address only
     # and the localhost healthcheck is refused.
     command: >
-      server -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+      server -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.volumeSizeLimitMB=256 -volume.max=16 -volume.minFreeSpace=256MiB
     environment:
       # Without a signing key 4.x refuses the IAM config ("no signing key found
       # for STS service") and the identities in s3.json are never loaded.
