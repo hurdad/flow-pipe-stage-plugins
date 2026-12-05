@@ -1,0 +1,94 @@
+name: CodeQL
+
+# Static analysis of the stage plugins (C++) and of these workflows. Modelled
+# on flow-pipe's codeql.yml. Findings land in the repository's code scanning
+# alerts; the query suite is security-and-quality.
+#
+# Separate from ci.yml because it is slow (the C++ build is traced, not just
+# compiled), needs security-events: write, and also runs on a schedule so new
+# queries find old code.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '37 4 * * 1' # Mondays
+  workflow_dispatch:
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# The C++ job's container has dash as /bin/sh; see ci.yml.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    # A hung build or extractor otherwise holds the runner for GitHub's
+    # six-hour default. The traced C++ build is the long one.
+    timeout-minutes: ${{ matrix.language == 'c-cpp' && 90 || 30 }}
+    # An empty image runs the job on the runner itself.
+    container:
+      image: ${{ matrix.container }}
+      options: ${{ matrix.container != '' && '--user root' || '' }}
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Traced build in the same image and with the same dependencies as
+          # ci.yml's build-test, so CodeQL sees exactly what ships.
+          - language: c-cpp
+            build-mode: manual
+            container: ghcr.io/hurdad/flow-pipe-dev:main-ubuntu26.04
+          - language: actions
+            build-mode: none
+            container: ''
+    steps:
+      - name: Bootstrap
+        if: matrix.language == 'c-cpp'
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-plugin-deps
+        if: matrix.language == 'c-cpp'
+
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-and-quality
+          # Generated code is not ours to fix.
+          config: |
+            paths-ignore:
+              - '**/*.pb.cc'
+              - '**/*.pb.h'
+
+      # A plain build, tests included (code we maintain), but not run.
+      - name: Build (C++)
+        if: matrix.language == 'c-cpp'
+        run: |
+          cmake -S . -B build -G Ninja -DBUILD_TESTING=ON
+          cmake --build build
+
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

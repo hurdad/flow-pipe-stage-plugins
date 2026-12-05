@@ -1,0 +1,22 @@
+version: 2
+
+updates:
+  # GitHub Actions are pinned by commit SHA (with a "# vX.Y.Z" comment);
+  # Dependabot bumps the SHA and the comment together. Covers the local
+  # composite action in .github/actions/ too.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # The Dockerfile's base images (flow-pipe-dev / flow-pipe-runtime).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      docker-images:
+        patterns: ["*"]

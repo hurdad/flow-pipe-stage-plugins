@@ -1,0 +1,79 @@
+# Codecov configuration, modelled on flow-pipe's and payload-manager's.
+#
+# One upload, flag cpp, from .github/workflows/ci.yml (build-test): gcovr over
+# a coverage build (cmake/Coverage.cmake) of every plugin, running the unit
+# tests with Kafka, NATS/JetStream and Redis available, so the
+# service-backed stages are covered too. Tests and generated protobuf code
+# are not counted.
+#
+# carryforward keeps the flag's last figure on commits where the job did not
+# upload, so the project total does not swing.
+
+coverage:
+  precision: 1
+  round: down
+  range: "60...90"
+
+  status:
+    project:
+      default:
+        target: auto
+        threshold: 1%
+        informational: false
+    patch:
+      default:
+        # New and changed lines should be covered.
+        target: 80%
+        threshold: 0%
+
+flags:
+  cpp:
+    paths: [stages/, util/]
+    carryforward: true
+
+# One status per stage family, so a drop in one is not hidden by the total.
+component_management:
+  default_rules:
+    statuses:
+      - type: project
+        target: auto
+        threshold: 1%
+  individual_components:
+    - component_id: arrow
+      name: Arrow (CSV, JSON, ORC, Parquet)
+      paths:
+        - stages/*_arrow_*/**
+        - util/arrow.h
+    - component_id: file
+      name: File source/sink
+      paths: [stages/file_source/**, stages/file_sink/**]
+    - component_id: socket
+      name: TCP/UDP sockets
+      paths: [stages/tcp_*/**, stages/udp_*/**]
+    - component_id: http
+      name: HTTP sink
+      paths: [stages/http_sink/**]
+    - component_id: kafka
+      name: Kafka
+      paths: [stages/kafka_*/**]
+    - component_id: nats
+      name: NATS and JetStream
+      paths: [stages/nats_*/**]
+    - component_id: redis
+      name: Redis pub/sub and streams
+      paths: [stages/redis_*/**, util/redis_client.h]
+    - component_id: opencv
+      name: OpenCV transforms
+      paths: [stages/opencv_*/**]
+
+comment:
+  layout: "reach, diff, flags, components, files"
+  behavior: default
+  require_changes: true
+
+ignore:
+  - "tests/**"
+  - "build/**"
+  - "cmake-build-*/**"
+  - "**/*.pb.h"
+  - "**/*.pb.cc"

@@ -1,0 +1,42 @@
+name: Set up plugin build dependencies
+description: >-
+  Installs the apt packages the stage plugins build against, on top of the
+  ghcr.io/hurdad/flow-pipe-dev image (which already carries the flow-pipe
+  SDK in /opt/flow-pipe, CMake, Ninja, protobuf and GoogleTest).
+
+  The same list as the Dockerfile's dev stage: Apache Arrow from the Apache
+  apt repository pinned to one release, plus the client libraries of the
+  non-Arrow stages. One copy shared by ci.yml and codeql.yml so the jobs
+  cannot drift from each other; keep it in step with the Dockerfile.
+
+  curl and gnupg: codecov-action downloads its uploader with curl and
+  verifies it with gpg, neither of which the base image ships.
+
+inputs:
+  arrow-version:
+    description: Apache Arrow apt package version (the Dockerfile's ARROW_VERSION).
+    required: false
+    default: "26.0.1-1"
+  extra-packages:
+    description: Space-separated apt packages to install alongside the base set.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # The container jobs run as root over a workspace actions/checkout created
+    # as another user, so git refuses to touch it ("detected dubious
+    # ownership") and any step running git exits 128.
+    - name: Trust the workspace
+      shell: bash
+      run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+    - name: Install build dependencies
+      shell: bash
+      # Passed through the environment, not interpolated into the script, so
+      # the inputs cannot inject shell code.
+      env:
+        ARROW_VERSION: ${{ inputs.arrow-version }}
+        EXTRA_PACKAGES: ${{ inputs.extra-packages }}
+      run: bash "$GITHUB_ACTION_PATH/../../scripts/install-plugin-deps.sh"

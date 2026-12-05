@@ -1,0 +1,332 @@
+name: CI
+
+# Modelled on flow-pipe's and payload-manager's ci.yml: a clang-format check,
+# and a coverage build of every plugin whose unit tests run against real
+# Kafka, NATS (JetStream) and Redis servers, uploaded to Codecov.
+#
+# The container image is published by flow-pipe's CI. Its tag is the
+# Dockerfile's FLOW_PIPE_TAG: the plugins build against the same SDK there
+# and here.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# The container images have dash as /bin/sh; the steps use bash syntax.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Secrets are not passed to Dependabot or fork pull requests, so
+  # secrets.CODECOV_TOKEN expands to "". Every Codecov step is gated on this
+  # instead of failing a build whose tests passed.
+  HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Static checks
+  # ---------------------------------------------------------------------------
+  format:
+    name: clang-format
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # The same ubuntu:26.04 digest (and so the same clang-format) as
+    # flow-pipe's format job; bump them together.
+    container:
+      image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+    steps:
+      - name: Install clang-format
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            clang-format cmake git ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check formatting
+        run: |
+          cmake -DCLANG_FORMAT_EXE="$(command -v clang-format)" \
+                -DSOURCE_DIR="$PWD" -DCHECK=ON \
+                -P cmake/RunClangFormat.cmake
+
+  # ---------------------------------------------------------------------------
+  # Build, tests and coverage
+  # ---------------------------------------------------------------------------
+  build-test:
+    name: Build, tests and coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    container:
+      image: ghcr.io/hurdad/flow-pipe-dev:main-ubuntu26.04
+      options: --user root
+    # Service containers, pinned by multi-arch index digest. The job runs in
+    # a container, so they are reachable by service name.
+    services:
+      kafka:
+        # Single-node KRaft broker (combined broker + controller).
+        image: apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40
+        env:
+          KAFKA_NODE_ID: 1
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 5s --health-timeout 10s --health-retries 20
+      redis:
+        image: redis:8.4-alpine@sha256:c64b96d6536e15e0ab770ad32fd52e8022ba87cd2c3bcc97c031e50a75176ad3
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      # No NATS service container: JetStream needs `nats-server -js`, and
+      # services cannot override the image's command. The server runs inside
+      # the job container instead (Ubuntu's nats-server package), below.
+    env:
+      FLOWPIPE_TEST_KAFKA_BROKERS: kafka:9092
+      FLOWPIPE_TEST_REDIS_HOST: redis
+      FLOWPIPE_TEST_REDIS_PORT: "6379"
+      FLOWPIPE_TEST_NATS_URL: nats://127.0.0.1:4222
+    steps:
+      - name: Bootstrap
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-plugin-deps
+        with:
+          extra-packages: gcovr python3 nats-server
+      - name: Start NATS with JetStream
+        run: |
+          mkdir -p /tmp/nats-js
+          nohup nats-server -js -sd /tmp/nats-js -a 127.0.0.1 -p 4222 > /tmp/nats.log 2>&1 &
+          for _ in $(seq 1 50); do
+            if (exec 3<>/dev/tcp/127.0.0.1/4222) 2>/dev/null; then
+              echo "nats-server is up"
+              exit 0
+            fi
+            sleep 0.2
+          done
+          cat /tmp/nats.log
+          exit 1
+      # cmake/Coverage.cmake is injected with CMAKE_PROJECT_INCLUDE, so the
+      # coverage flags apply to every plugin and test target.
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_PROJECT_INCLUDE="$PWD/cmake/Coverage.cmake" \
+            -DFLOWPIPE_STAGE_PLUGINS_ENABLE_COVERAGE=ON
+      - name: Build
+        run: cmake --build build
+      # Service-backed tests skip (not fail) when their FLOWPIPE_TEST_* variable
+      # is unset; here all three services are up, so they all run. Tests that
+      # share a service are serialised by RESOURCE_LOCK (tests/io/CMakeLists.txt).
+      - name: Tests
+        run: |
+          ctest --test-dir build --output-on-failure --timeout 300 \
+            --parallel "$(nproc)" --output-junit test-results.xml
+      - name: Upload test results to Codecov
+        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: build/test-results.xml
+          flags: cpp
+      # Run from the source root, as gcovr resolves each .gcda's working
+      # directory relative to it. Tests and generated protobuf code are not
+      # counted; stages/ and util/ are.
+      - name: Generate coverage report
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          gcovr --root . build \
+            --filter "$PWD/stages/" --filter "$PWD/util/" \
+            --exclude '(.*/)?build/.*' \
+            --exclude '(.*/)?cmake-build-[^/]*/.*' \
+            --exclude '(.*/)?tests/.*' \
+            --exclude '.*\.pb\.(h|cc)$' \
+            --xml-pretty --output coverage.xml \
+            --txt coverage.txt \
+            --print-summary
+          cat coverage.txt
+          lines=$(python3 -c "
+          import xml.etree.ElementTree as ET
+          r = ET.parse('coverage.xml').getroot()
+          print(sum(len(c.findall('lines/line')) for c in r.findall('.//class')))
+          ")
+          echo "coverage.xml describes $lines lines"
+          if [ "$lines" -eq 0 ]; then
+            echo "::error::Coverage report is empty — gcovr found no .gcda data. Refusing to upload 0%."
+            exit 1
+          fi
+      - name: Note skipped Codecov upload
+        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN != 'true' }}
+        run: |
+          echo "::notice::CODECOV_TOKEN is not available to this run (Dependabot or fork PR); skipping the Codecov uploads. Coverage was still generated and checked non-empty above."
+      - name: Upload to Codecov
+        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          flags: cpp
+          fail_ci_if_error: true
+
+  # S3 round trips against SeaweedFS (tests/arrow_s3_integration_tests.cc).
+  # Not part of build-test: that job runs inside the dev container, which has
+  # no docker CLI, and SeaweedFS needs its S3 identities file passed on the
+  # command line, which a service container cannot do. So this job runs on the
+  # runner, starts SeaweedFS from its pinned image, and builds in a dev
+  # container on the same network.
+  s3-integration:
+    name: S3 integration (SeaweedFS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DEV_IMAGE: ghcr.io/hurdad/flow-pipe-dev:main-ubuntu26.04
+      # chrislusf/seaweedfs:4.55, the version payload-manager tests against.
+      SEAWEEDFS_IMAGE: chrislusf/seaweedfs@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start SeaweedFS (S3)
+        run: |
+          set -euo pipefail
+          docker network create s3net
+          docker run -d --name seaweedfs --network s3net -p 127.0.0.1:8333:8333 \
+            -e WEED_JWT_FILER_SIGNING_KEY=flowpipe-test-signing-key-not-for-production \
+            -v "$GITHUB_WORKSPACE/tests/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro" \
+            "$SEAWEEDFS_IMAGE" \
+            server -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8333/healthz >/dev/null; then
+              echo "SeaweedFS is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs seaweedfs
+          exit 1
+      - name: Start build container
+        run: |
+          docker run -d --name builder --network s3net \
+            -v "$GITHUB_WORKSPACE:/src" -w /src \
+            -e FLOWPIPE_TEST_S3_ENDPOINT=seaweedfs:8333 \
+            -e FLOWPIPE_TEST_S3_ACCESS_KEY=flowpipe-test \
+            -e FLOWPIPE_TEST_S3_SECRET_KEY=flowpipe-test-secret \
+            --user root --entrypoint sleep "$DEV_IMAGE" infinity
+      - name: Install dependencies
+        run: docker exec builder bash .github/scripts/install-plugin-deps.sh
+      - name: Build
+        run: |
+          docker exec builder cmake -S . -B build -G Ninja -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          docker exec builder cmake --build build --target arrow_s3_integration_tests
+      # The tests skip when FLOWPIPE_TEST_S3_* is unset; here they must run, so
+      # a skip counts as a failure.
+      - name: S3 tests
+        run: |
+          set -euo pipefail
+          docker exec builder ctest --test-dir build -R '^arrow_s3_integration_tests$' \
+            --output-on-failure --timeout 600 --output-junit s3-test-results.xml | tee s3-ctest.log
+          if grep -qi "skipped" s3-ctest.log; then
+            echo "::error::S3 integration tests were skipped although SeaweedFS is running."
+            exit 1
+          fi
+      - name: SeaweedFS logs
+        if: ${{ failure() }}
+        run: docker logs seaweedfs 2>&1 | tail -n 200
+      - name: Upload test results to Codecov
+        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: build/s3-test-results.xml
+
+  # ---------------------------------------------------------------------------
+  # End-to-end: real flows through flow_runtime in the plugin image
+  # (tests/e2e/run.sh builds it from the Dockerfile) against NATS/JetStream,
+  # Redis and SeaweedFS. Kafka runs in its own job so a slow broker start
+  # never holds up the rest.
+  # ---------------------------------------------------------------------------
+  e2e:
+    name: End-to-end flows
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      FLOW_PIPE_TAG: main-ubuntu26.04
+      E2E_SUITES: core arrow
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run tests/e2e/run.sh
+        run: |
+          set -o pipefail
+          export E2E_LOG_DIR="$RUNNER_TEMP/e2e-logs"
+          if tests/e2e/run.sh 2>&1 | tee e2e.log; then
+            exit 0
+          fi
+          # Job logs need a signed-in GitHub user; annotations are public.
+          # Publish the tail of the script output.
+          out=$(tail -n 60 e2e.log)
+          out=${out//'%'/'%25'}; out=${out//$'\r'/'%0D'}; out=${out//$'\n'/'%0A'}
+          echo "::error title=tests/e2e/run.sh failed::${out}"
+          exit 1
+
+  e2e-kafka:
+    name: End-to-end flows (Kafka)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      FLOW_PIPE_TAG: main-ubuntu26.04
+      E2E_KAFKA: "1"
+      E2E_SUITES: kafka
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run tests/e2e/run.sh (Kafka scenarios)
+        run: |
+          set -o pipefail
+          export E2E_LOG_DIR="$RUNNER_TEMP/e2e-logs"
+          if tests/e2e/run.sh 2>&1 | tee e2e.log; then
+            exit 0
+          fi
+          out=$(tail -n 60 e2e.log)
+          out=${out//'%'/'%25'}; out=${out//$'\r'/'%0D'}; out=${out//$'\n'/'%0A'}
+          echo "::error title=tests/e2e/run.sh (Kafka) failed::${out}"
+          exit 1
