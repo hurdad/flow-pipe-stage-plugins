@@ -15,6 +15,9 @@
 #include <parquet/arrow/writer.h>
 #include <parquet/properties.h>
 
+#include <memory>
+#include <mutex>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -299,19 +302,6 @@ arrow::Result<std::shared_ptr<arrow::Table>> ReadTableFromPayload(const Payload&
   return arrow::Table::FromRecordBatches(stream_reader->schema(), batches);
 }
 
-int64_t ResolveRowGroupSize(const ParquetArrowSinkConfig& config,
-                            const std::shared_ptr<arrow::Table>& table) {
-  int64_t row_group_size = static_cast<int64_t>(table->num_rows());
-  if (config.has_row_group_size() && config.row_group_size() > 0) {
-    row_group_size = config.row_group_size();
-  } else if (config.has_writer_properties() &&
-             config.writer_properties().has_max_row_group_length() &&
-             config.writer_properties().max_row_group_length() > 0) {
-    row_group_size = config.writer_properties().max_row_group_length();
-  }
-  return row_group_size;
-}
-
 arrow::Result<std::shared_ptr<arrow::dataset::Partitioning>> BuildHivePartitioning(
     const std::shared_ptr<arrow::Schema>& schema,
     const google::protobuf::RepeatedPtrField<std::string>& partition_columns) {
@@ -398,7 +388,9 @@ class ParquetArrowSink final : public ISinkStage, public ConfigurableStage {
     FP_LOG_INFO("parquet_arrow_sink constructed");
   }
 
+  // Writes the footer: until then the file is not readable Parquet.
   ~ParquetArrowSink() override {
+    CloseWriter();
     FP_LOG_INFO("parquet_arrow_sink destroyed");
   }
 
@@ -418,6 +410,7 @@ class ParquetArrowSink final : public ISinkStage, public ConfigurableStage {
       return false;
     }
 
+    CloseWriter();
     config_ = std::move(cfg);
     FP_LOG_INFO("parquet_arrow_sink configured");
     return true;
@@ -426,6 +419,10 @@ class ParquetArrowSink final : public ISinkStage, public ConfigurableStage {
   // ------------------------------------------------------------
   // ISinkStage
   // ------------------------------------------------------------
+  // Single-file mode: every payload is appended to one Parquet file, opened
+  // on the first payload with its schema and closed when the stage is
+  // destroyed. Payloads must all have that schema. With threads > 1 the
+  // writer is shared under a mutex, so row groups follow arrival order.
   void consume(StageContext& ctx, const Payload& payload) override {
     if (ctx.stop.stop_requested()) {
       FP_LOG_DEBUG("parquet_arrow_sink stop requested, skipping payload");
@@ -439,20 +436,47 @@ class ParquetArrowSink final : public ISinkStage, public ConfigurableStage {
 
     auto table_result = ReadTableFromPayload(payload);
     if (!table_result.ok()) {
-      FP_LOG_ERROR("parquet_arrow_sink failed to read arrow payload: " +
-                   table_result.status().ToString());
+      throw std::runtime_error("parquet_arrow_sink failed to read arrow payload: " +
+                               table_result.status().ToString());
+    }
+    const auto& table = *table_result;
+
+    if (config_.has_write_opts()) {
+      WriteDataset(table);
       return;
     }
 
-    auto fs_result = ResolveFileSystem(config_.path(), config_.common());
-    if (!fs_result.ok()) {
-      FP_LOG_ERROR("parquet_arrow_sink failed to resolve filesystem: " +
-                   fs_result.status().ToString());
-      return;
+    std::lock_guard<std::mutex> lock(writer_mutex_);
+    if (!writer_) {
+      OpenWriter(table->schema());
+    } else if (!writer_->schema()->Equals(*table->schema(), /*check_metadata=*/false)) {
+      throw std::runtime_error(
+          "parquet_arrow_sink payload schema differs from the file's (set by the first "
+          "payload): expected {" +
+          writer_->schema()->ToString() + "}, got {" + table->schema()->ToString() + "}");
     }
 
-    auto fs_and_path = *fs_result;
+    arrow::TableBatchReader reader(*table);
+    std::shared_ptr<arrow::RecordBatch> batch;
+    while (true) {
+      auto status = reader.ReadNext(&batch);
+      if (status.ok() && batch) {
+        status = writer_->WriteRecordBatch(*batch);
+      }
+      if (!status.ok()) {
+        throw std::runtime_error("parquet_arrow_sink failed to write parquet: " +
+                                 status.ToString());
+      }
+      if (!batch) {
+        break;
+      }
+    }
+    rows_written_ += table->num_rows();
+    FP_LOG_DEBUG("parquet_arrow_sink wrote arrow payload to parquet");
+  }
 
+ private:
+  std::shared_ptr<parquet::WriterProperties> BuildProperties() const {
     parquet::WriterProperties::Builder builder;
     if (config_.has_writer_properties()) {
       ApplyWriterProperties(config_, &builder);
@@ -462,39 +486,76 @@ class ParquetArrowSink final : public ISinkStage, public ConfigurableStage {
     if (config_.has_row_group_size() && config_.row_group_size() > 0) {
       builder.max_row_group_length(config_.row_group_size());
     }
-    auto properties = builder.build();
-
-    if (config_.has_write_opts()) {
-      auto status = WriteHivePartitionedDataset(config_, fs_and_path.first, fs_and_path.second,
-                                                *table_result, properties);
-      if (!status.ok()) {
-        FP_LOG_ERROR("parquet_arrow_sink failed to write parquet dataset: " + status.ToString());
-        return;
-      }
-
-      FP_LOG_DEBUG("parquet_arrow_sink wrote arrow payload to parquet dataset");
-      return;
-    }
-
-    auto output_result = fs_and_path.first->OpenOutputStream(fs_and_path.second);
-    if (!output_result.ok()) {
-      FP_LOG_ERROR("parquet_arrow_sink failed to open file: " + output_result.status().ToString());
-      return;
-    }
-
-    auto status =
-        parquet::arrow::WriteTable(**table_result, arrow::default_memory_pool(), *output_result,
-                                   ResolveRowGroupSize(config_, *table_result), properties);
-    if (!status.ok()) {
-      FP_LOG_ERROR("parquet_arrow_sink failed to write parquet: " + status.ToString());
-      return;
-    }
-
-    FP_LOG_DEBUG("parquet_arrow_sink wrote arrow payload to parquet");
+    return builder.build();
   }
 
- private:
+  // Called with writer_mutex_ held.
+  void OpenWriter(const std::shared_ptr<arrow::Schema>& schema) {
+    auto fs_result = ResolveFileSystem(config_.path(), config_.common());
+    if (!fs_result.ok()) {
+      throw std::runtime_error("parquet_arrow_sink failed to resolve filesystem: " +
+                               fs_result.status().ToString());
+    }
+    auto output_result = fs_result->first->OpenOutputStream(fs_result->second);
+    if (!output_result.ok()) {
+      throw std::runtime_error("parquet_arrow_sink failed to open file: " +
+                               output_result.status().ToString());
+    }
+    auto writer_result = parquet::arrow::FileWriter::Open(*schema, arrow::default_memory_pool(),
+                                                          *output_result, BuildProperties());
+    if (!writer_result.ok()) {
+      (void)(*output_result)->Close();
+      throw std::runtime_error("parquet_arrow_sink failed to start parquet file: " +
+                               writer_result.status().ToString());
+    }
+    output_ = *output_result;
+    writer_ = std::move(*writer_result);
+    rows_written_ = 0;
+  }
+
+  void CloseWriter() {
+    std::lock_guard<std::mutex> lock(writer_mutex_);
+    if (!writer_) {
+      return;
+    }
+    auto status = writer_->Close();
+    if (status.ok()) {
+      status = output_->Close();
+    }
+    if (status.ok()) {
+      FP_LOG_INFO("parquet_arrow_sink closed " + config_.path() + " (" +
+                  std::to_string(rows_written_) + " rows)");
+    } else {
+      // A destructor cannot fail the flow; the error is all that is left.
+      FP_LOG_ERROR("parquet_arrow_sink failed to close parquet file " + config_.path() + ": " +
+                   status.ToString());
+    }
+    writer_.reset();
+    output_.reset();
+  }
+
+  // Hive-partitioned dataset mode (write_opts), one dataset write per payload.
+  void WriteDataset(const std::shared_ptr<arrow::Table>& table) {
+    auto fs_result = ResolveFileSystem(config_.path(), config_.common());
+    if (!fs_result.ok()) {
+      FP_LOG_ERROR("parquet_arrow_sink failed to resolve filesystem: " +
+                   fs_result.status().ToString());
+      return;
+    }
+    auto status = WriteHivePartitionedDataset(config_, fs_result->first, fs_result->second, table,
+                                              BuildProperties());
+    if (!status.ok()) {
+      FP_LOG_ERROR("parquet_arrow_sink failed to write parquet dataset: " + status.ToString());
+      return;
+    }
+    FP_LOG_DEBUG("parquet_arrow_sink wrote arrow payload to parquet dataset");
+  }
+
   ParquetArrowSinkConfig config_{};
+  std::mutex writer_mutex_;
+  std::shared_ptr<arrow::io::OutputStream> output_{};
+  std::unique_ptr<parquet::arrow::FileWriter> writer_{};
+  int64_t rows_written_{0};
 };
 
 // ============================================================

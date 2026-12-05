@@ -107,6 +107,8 @@ and non-UTF-8 binary, unicode, years 0001 and 9999) are in every column.
 - **as `T`**: read back as `T`, values unchanged.
 - **sink error**: the sink cannot write the type. It **logs the error and does not throw**,
   so a flow keeps running and a job still exits 0 with no output (see below).
+- **sink throws**: the sink cannot write the type and throws, which fails the flow
+  (parquet_arrow_sink).
 - **read error**: the file is written but the source refuses it (error logged, the source
   fails to configure).
 - **n/a**: JSON has no spelling for the type.
@@ -159,19 +161,19 @@ and non-UTF-8 binary, unicode, years 0001 and 9999) are in every column.
 | `duration[ms]` | as `int64` | sink error | yes | read error |
 | `duration[us]` | as `int64` | sink error | yes | read error |
 | `duration[ns]` | as `int64` | sink error | yes | read error |
-| `interval[month]` | sink error | sink error | sink error | n/a |
-| `interval[day_time]` | sink error | sink error | sink error | n/a |
-| `interval[month_day_nano]` | sink error | sink error | sink error | n/a |
+| `interval[month]` | sink throws | sink error | sink error | n/a |
+| `interval[day_time]` | sink throws | sink error | sink error | n/a |
+| `interval[month_day_nano]` | sink throws | sink error | sink error | n/a |
 | `list<int32>` | yes | yes | sink error | as `list<item: int64>` |
 | `large_list<string>` | as `list<element: string>` | as `list<item: string>` | sink error | as `list<item: string>` |
 | `list_view<int32>` | as `list<element: int32>` | sink error | sink error | n/a |
 | `fixed_size_list<int16,2>` | as `list<element: int16>` | as `list<item: int16>` | sink error | as `list<item: int64>` |
 | `struct<a,b<c,d>>` | yes | yes | sink error | as `struct<a: int64, b: struct<c: string, d: list<item: double>>>` |
 | `map<string,int32>` | yes | yes | sink error | n/a |
-| `dense_union<int32,string>` | sink error | as `sparse_union` | sink error | n/a |
-| `sparse_union<int32,string>` | sink error | as `sparse_union` | sink error | n/a |
+| `dense_union<int32,string>` | sink throws | as `sparse_union` | sink error | n/a |
+| `sparse_union<int32,string>` | sink throws | as `sparse_union` | sink error | n/a |
 | `dictionary<int32,string>` | as `string` | sink error | as `string` | n/a |
-| `run_end_encoded<int32,string>` | sink error | sink error | sink error | n/a |
+| `run_end_encoded<int32,string>` | sink throws | sink error | sink error | n/a |
 
 Notes:
 
@@ -196,5 +198,7 @@ Notes:
   by Arrow's CSV reader.
 - JSON: `float16` and `duration` conversions are not supported by Arrow's JSON reader;
   lists and structs are inferred (integers as `int64`).
-- Sink errors are logged, never thrown (`csv_arrow_sink.cc:200`, `orc_arrow_sink.cc:202`,
-  `parquet_arrow_sink.cc:471` and `:489`): an unsupported type does not fail the flow.
+- `csv_arrow_sink` and `orc_arrow_sink` log write errors and never throw
+  (`csv_arrow_sink.cc:200`, `orc_arrow_sink.cc:202`): an unsupported type does not fail the
+  flow. `parquet_arrow_sink` throws in single-file mode, so the flow fails; its hive dataset
+  mode (`write_opts`) still only logs.

@@ -5,10 +5,12 @@
 #include <arrow/table.h>
 #include <google/protobuf/struct.pb.h>
 #include <parquet/arrow/reader.h>
+#include <parquet/arrow/schema.h>
 
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -58,17 +60,52 @@ arrow::Result<std::shared_ptr<arrow::Buffer>> SerializeRecordBatch(
   return buffer_output->Finish();
 }
 
+void CollectLeafColumns(const parquet::arrow::SchemaField& field, std::vector<int>* out) {
+  if (field.children.empty()) {
+    out->push_back(field.column_index);
+    return;
+  }
+  for (const auto& child : field.children) {
+    CollectLeafColumns(child, out);
+  }
+}
+
+// One Parquet file; only `columns` (in that order) unless it is empty.
+arrow::Result<std::shared_ptr<arrow::Table>> ReadParquetFile(
+    const std::shared_ptr<arrow::fs::FileSystem>& filesystem, const std::string& path,
+    const std::vector<std::string>& columns) {
+  ARROW_ASSIGN_OR_RAISE(auto input, filesystem->OpenInputFile(path));
+  ARROW_ASSIGN_OR_RAISE(auto reader, parquet::arrow::OpenFile(input, arrow::default_memory_pool()));
+  if (columns.empty()) {
+    return reader->ReadTable();
+  }
+  std::shared_ptr<arrow::Schema> schema;
+  ARROW_RETURN_NOT_OK(reader->GetSchema(&schema));
+  // ReadTable takes leaf (Parquet column) indices: a nested field has several.
+  std::vector<int> leaves;
+  for (const auto& name : columns) {
+    const int index = schema->GetFieldIndex(name);
+    if (index < 0) {
+      return arrow::Status::Invalid("column '", name, "' not found in ", path);
+    }
+    CollectLeafColumns(reader->manifest().schema_fields[static_cast<size_t>(index)], &leaves);
+  }
+  ARROW_ASSIGN_OR_RAISE(auto table, reader->ReadTable(leaves));
+  // ReadTable keeps the file's column order; return the requested one.
+  std::vector<int> order;
+  for (const auto& name : columns) {
+    order.push_back(table->schema()->GetFieldIndex(name));
+  }
+  return table->SelectColumns(order);
+}
+
 arrow::Result<std::shared_ptr<arrow::Table>> ReadParquetTable(
-    const std::shared_ptr<arrow::fs::FileSystem>& filesystem, const std::string& path) {
+    const std::shared_ptr<arrow::fs::FileSystem>& filesystem, const std::string& path,
+    const std::vector<std::string>& columns) {
   ARROW_ASSIGN_OR_RAISE(auto info, filesystem->GetFileInfo(path));
 
   if (info.type() == arrow::fs::FileType::File) {
-    ARROW_ASSIGN_OR_RAISE(auto input, filesystem->OpenInputFile(info.path()));
-    ARROW_ASSIGN_OR_RAISE(auto reader,
-                          parquet::arrow::OpenFile(input, arrow::default_memory_pool()));
-    std::shared_ptr<arrow::Table> table;
-    ARROW_RETURN_NOT_OK(reader->ReadTable(&table));
-    return table;
+    return ReadParquetFile(filesystem, info.path(), columns);
   }
 
   if (info.type() == arrow::fs::FileType::Directory) {
@@ -85,11 +122,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> ReadParquetTable(
       if (!HasParquetExtension(entry.path())) {
         continue;
       }
-      ARROW_ASSIGN_OR_RAISE(auto input, filesystem->OpenInputFile(entry.path()));
-      ARROW_ASSIGN_OR_RAISE(auto reader,
-                            parquet::arrow::OpenFile(input, arrow::default_memory_pool()));
-      std::shared_ptr<arrow::Table> table;
-      ARROW_RETURN_NOT_OK(reader->ReadTable(&table));
+      ARROW_ASSIGN_OR_RAISE(auto table, ReadParquetFile(filesystem, entry.path(), columns));
       tables.push_back(table);
     }
 
@@ -141,6 +174,12 @@ class ParquetArrowSource final : public ISourceStage, public ConfigurableStage {
       return false;
     }
 
+    std::vector<std::string> columns(cfg.columns().begin(), cfg.columns().end());
+    if (std::set<std::string>(columns.begin(), columns.end()).size() != columns.size()) {
+      FP_LOG_ERROR("parquet_arrow_source columns lists a column twice");
+      return false;
+    }
+
     config_ = std::move(cfg);
     record_batches_.clear();
     table_.reset();
@@ -155,7 +194,7 @@ class ParquetArrowSource final : public ISourceStage, public ConfigurableStage {
     }
 
     auto fs_and_path = *fs_result;
-    auto table_result = ReadParquetTable(fs_and_path.first, fs_and_path.second);
+    auto table_result = ReadParquetTable(fs_and_path.first, fs_and_path.second, columns);
     if (!table_result.ok()) {
       FP_LOG_ERROR("parquet_arrow_source failed to read parquet: " +
                    table_result.status().ToString());

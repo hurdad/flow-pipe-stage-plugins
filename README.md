@@ -8,6 +8,7 @@ Collection of Flow-Pipe stage plugins implemented in C++20.
 
 ## Plugins
 
+- Arrow Acero transform (filter / project / aggregate / join / sort queries)
 - CSV Arrow source
 - CSV Arrow sink
 - File source

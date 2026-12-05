@@ -35,6 +35,7 @@
 #include <google/protobuf/struct.pb.h>
 #include <gtest/gtest.h>
 #include <parquet/arrow/reader.h>
+#include <parquet/arrow/schema.h>
 #include <parquet/arrow/writer.h>
 #include <parquet/file_reader.h>
 #include <parquet/metadata.h>
@@ -47,7 +48,10 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -228,6 +232,17 @@ void Consume(Sink& sink, const std::shared_ptr<arrow::Table>& table) {
   flowpipe::StageContext ctx;
   auto payload = SerializeTablePayload(table);
   sink.consume(ctx, payload);
+}
+
+// For writes that must fail: parquet_arrow_sink throws when it cannot open
+// or write its file; whether S3 refuses at open or only at close (in the
+// destructor, which logs) is up to the server.
+template <typename Sink>
+void ConsumeRefused(Sink& sink, const std::shared_ptr<arrow::Table>& table) {
+  try {
+    Consume(sink, table);
+  } catch (const std::runtime_error&) {
+  }
 }
 
 // A source in OUTPUT_TYPE_TABLE mode emits the whole table once.
@@ -453,9 +468,11 @@ TEST_F(ArrowS3Integration, ParquetSingleFileRoundTrips) {
 
   for (const auto& c : cases) {
     SCOPED_TRACE(c.name);
-    ParquetArrowSink sink;
-    ASSERT_TRUE(sink.configure(StageConfig(Uri(c.name), c.compression)));
-    Consume(sink, expected);
+    {
+      ParquetArrowSink sink;
+      ASSERT_TRUE(sink.configure(StageConfig(Uri(c.name), c.compression)));
+      Consume(sink, expected);
+    }  // the file is finished (footer, upload) when the sink is destroyed
 
     auto input = admin_->OpenInputFile(Key(c.name));
     ASSERT_TRUE(input.ok()) << "the sink wrote nothing: " << input.status().ToString();
@@ -597,7 +614,7 @@ TEST_F(ArrowS3Integration, WrongSecretKeyIsRefused) {
   {
     ParquetArrowSink sink;
     ASSERT_TRUE(sink.configure(StageConfig(Uri("denied.parquet"), std::nullopt, wrong)));
-    Consume(sink, table);
+    ConsumeRefused(sink, table);
   }
   {
     ParquetArrowSink sink;
@@ -662,7 +679,7 @@ TEST_F(ArrowS3Integration, SinksIntoAMissingBucketDoNotCrash) {
   {
     ParquetArrowSink sink;
     ASSERT_TRUE(sink.configure(StageConfig(uri("t.parquet"))));
-    Consume(sink, table);
+    ConsumeRefused(sink, table);
   }
   {
     OrcArrowSink sink;

@@ -1,3 +1,4 @@
+#include <arrow/api.h>
 #include <arrow/compute/api.h>
 #include <arrow/dataset/dataset.h>
 #include <arrow/dataset/file_parquet.h>
@@ -220,4 +221,80 @@ TEST(ParquetArrowSourceTest, PluginEntryPointsCreateAndDestroy) {
   ASSERT_NE(stage, nullptr);
   EXPECT_EQ(stage->name(), "parquet_arrow_source");
   flowpipe_destroy_stage_parquet_arrow_source(stage);
+}
+
+namespace {
+std::shared_ptr<arrow::Table> BuildWideTable() {
+  arrow::Int64Builder ids;
+  arrow::StringBuilder names;
+  arrow::DoubleBuilder scores;
+  arrow::Int32Builder xs;
+  arrow::StringBuilder ys;
+  for (int64_t i = 0; i < 3; ++i) {
+    EXPECT_TRUE(ids.Append(i).ok());
+    EXPECT_TRUE(names.Append("n" + std::to_string(i)).ok());
+    EXPECT_TRUE(scores.Append(static_cast<double>(i) / 2).ok());
+    EXPECT_TRUE(xs.Append(static_cast<int32_t>(i * 10)).ok());
+    EXPECT_TRUE(ys.Append("y" + std::to_string(i)).ok());
+  }
+  auto x = xs.Finish().ValueOrDie();
+  auto y = ys.Finish().ValueOrDie();
+  auto nested = arrow::StructArray::Make(
+                    {x, y}, {arrow::field("x", arrow::int32()), arrow::field("y", arrow::utf8())})
+                    .ValueOrDie();
+  auto schema =
+      arrow::schema({arrow::field("id", arrow::int64()), arrow::field("nested", nested->type()),
+                     arrow::field("name", arrow::utf8()), arrow::field("score", arrow::float64())});
+  return arrow::Table::Make(schema, {ids.Finish().ValueOrDie(), nested, names.Finish().ValueOrDie(),
+                                     scores.Finish().ValueOrDie()});
+}
+}  // namespace
+
+TEST(ParquetArrowSourceTest, ReadsOnlyTheListedColumnsInOrder) {
+  auto path = MakeTempPath("wide.parquet");
+  auto wide = BuildWideTable();
+  WriteParquetFile(path, wide);
+
+  ParquetArrowSource stage;
+  ASSERT_TRUE(stage.configure(ConfigFromJson(R"({"columns": ["score", "nested", "id"]})", path)));
+  flowpipe::StageContext ctx;
+  flowpipe::Payload payload;
+  ASSERT_TRUE(stage.produce(ctx, payload));
+  auto table = ReadTableFromPayload(payload);
+  auto expected = wide->SelectColumns({3, 1, 0}).ValueOrDie();
+  EXPECT_TRUE(table->Equals(*expected)) << table->ToString();
+}
+
+TEST(ParquetArrowSourceTest, ColumnsApplyToEveryFileOfADirectory) {
+  auto dir = MakeTempPath("wide_dir");
+  std::filesystem::create_directories(dir);
+  auto wide = BuildWideTable();
+  WriteParquetFile(dir / "a.parquet", wide->Slice(0, 2));
+  WriteParquetFile(dir / "b.parquet", wide->Slice(2, 1));
+
+  ParquetArrowSource stage;
+  ASSERT_TRUE(stage.configure(
+      ConfigFromJson(R"({"columns": ["name"], "output_type": "OUTPUT_TYPE_RECORD_BATCH"})", dir)));
+  flowpipe::StageContext ctx;
+  flowpipe::Payload payload;
+  int64_t rows = 0;
+  while (stage.produce(ctx, payload)) {
+    auto table = ReadTableFromPayload(payload);
+    EXPECT_EQ(table->schema()->field_names(), std::vector<std::string>{"name"});
+    rows += table->num_rows();
+  }
+  EXPECT_EQ(rows, 3);
+}
+
+TEST(ParquetArrowSourceTest, ColumnsMustExistAndBeUnique) {
+  auto path = MakeTempPath("wide_errors.parquet");
+  WriteParquetFile(path, BuildWideTable());
+  ParquetArrowSource stage;
+  EXPECT_FALSE(stage.configure(ConfigFromJson(R"({"columns": ["id", "missing"]})", path)));
+  EXPECT_FALSE(stage.configure(ConfigFromJson(R"({"columns": ["id", "id"]})", path)));
+  EXPECT_TRUE(stage.configure(ConfigFromJson(R"({"columns": []})", path))) << "empty reads all";
+  flowpipe::StageContext ctx;
+  flowpipe::Payload payload;
+  ASSERT_TRUE(stage.produce(ctx, payload));
+  EXPECT_EQ(ReadTableFromPayload(payload)->num_columns(), 4);
 }

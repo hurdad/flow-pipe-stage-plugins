@@ -17,4 +17,8 @@ message ParquetArrowSourceConfig {
 
   // Common Arrow options (filesystem and compression).
   .flowpipe.v1.arrow.common.Common common = 4;
+
+  // Columns to read, in this order; empty reads every column. Reading only
+  // the columns a flow needs skips the others' pages entirely.
+  repeated string columns = 5;
 }

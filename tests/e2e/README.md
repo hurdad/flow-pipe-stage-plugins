@@ -85,7 +85,7 @@ connection, one Kafka partition) the order is checked too.
 | a02 | json → parquet (zstd) → csv | same, from newline-delimited JSON |
 | a03 | compression | CSV in gzip (by extension) / zstd (explicit), out zstd/gzip/bz2; Parquet uncompressed/snappy/gzip/zstd/brotli/lz4; ORC uncompressed/snappy/zstd/lz4/zlib; each read back and compared |
 | a04 | parquet_arrow_sink `write_opts` (hive, partitioned by `flag`) | one payload written and read back (directory) equal; several payloads into one dataset |
-| a05 | csv_arrow_source (record batches) → parquet/orc/csv sink | several payloads into one file (known issue) |
+| a05 | csv_arrow_source (record batches) → parquet/orc/csv sink | several payloads into one file (parquet must keep all; orc/csv known issue) |
 | a06 | the a01/a02 chains on SeaweedFS S3 | explicit credentials, `endpoint_override: seaweedfs:8333`, `scheme: http`; S3 → S3 and S3 ↔ local, gzip CSV on S3, hive dataset on S3; exit 0 and no `FinalizeS3 was not called` in any log |
 | a07 | every Arrow type, local files | one Parquet file per type (generated with pyarrow 26.0.1; nulls and edge values in every column) through Parquet → Parquet, Parquet → ORC → Parquet and Parquet → CSV → Parquet, one chain per type in one job flow (each type re-run alone if the job fails); the type × format matrix must equal `EXPECTED` in `driver/alltypes.py` |
 | a08 | a07 on SeaweedFS S3 | same matrix |
@@ -164,9 +164,9 @@ summary):
   timestamps in the zone "UTC".
 - orc_arrow_source reads timestamps as timestamp[ns], so values outside
   1677..2262 that ORC can store cannot be read back (a07, a08).
-- Arrow file sinks (parquet/orc/csv) open their output for every payload, so
+- orc_arrow_sink and csv_arrow_sink open their output for every payload, so
   a run with several payloads (`OUTPUT_TYPE_RECORD_BATCH`) keeps only the
-  last one (a05).
+  last one (a05). parquet_arrow_sink writes all of them into one file.
 - parquet_arrow_sink `write_opts`: every payload after the first into the
   same dataset fails with `existing_data_behavior=kError`, logged only (a04).
 

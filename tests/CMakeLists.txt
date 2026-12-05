@@ -30,6 +30,7 @@ if (FLOWPIPE_TEST_JEMALLOC_LIB)
 endif ()
 
 add_executable(arrow_stage_tests
+        arrow_acero_transform_tests.cc
         arrow_fs_tests.cc
         arrow_schema_proto_tests.cc
         csv_arrow_sink_tests.cc
@@ -49,6 +50,7 @@ target_link_libraries(arrow_stage_tests
         PRIVATE
         ${FLOWPIPE_TEST_ALLOCATOR}
         stage_arrow_fs
+        ArrowAcero::arrow_acero_shared
         ArrowDataset::arrow_dataset_shared
         ArrowCompute::arrow_compute_shared
         Parquet::parquet_shared
@@ -56,6 +58,7 @@ target_link_libraries(arrow_stage_tests
         flowpipe::flowpipe_runtime
         ${GTEST_MAIN_TARGET}
         stage_arrow_proto
+        stage_arrow_acero_transform_proto
         stage_csv_arrow_source_proto
         stage_csv_arrow_sink_proto
         stage_json_arrow_source_proto
@@ -79,6 +82,7 @@ add_test(NAME arrow_stage_tests COMMAND arrow_stage_tests)
 # Deliberately not linked against stage_arrow_proto or any stage code: the
 # plugins must bring everything they need, as under flow_runtime.
 set(ARROW_PLUGIN_TARGETS
+        stage_arrow_acero_transform
         stage_csv_arrow_sink
         stage_csv_arrow_source
         stage_json_arrow_source

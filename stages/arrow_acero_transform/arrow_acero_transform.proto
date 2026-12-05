@@ -1,0 +1,124 @@
+syntax = "proto3";
+
+package flowpipe.v1.stages.arrow.acero.transform.v1;
+
+import "arrow_common.proto";
+
+// Configuration for the ArrowAceroTransform stage: a query plan run with
+// Apache Arrow's Acero engine on every input payload (one Arrow IPC stream,
+// read as one table). See README.md for the expression syntax.
+message ArrowAceroTransformConfig {
+  // Plan steps, applied in order to the input table.
+  repeated Step steps = 1;
+
+  // Output payload type: OUTPUT_TYPE_TABLE writes the result table as an
+  // Arrow IPC stream; OUTPUT_TYPE_RECORD_BATCH combines it into a single
+  // record batch first. Either way one input payload gives one output payload.
+  .flowpipe.v1.arrow.common.OutputType output_type = 2;
+
+  // Run the plan on Arrow's CPU thread pool (default true).
+  optional bool use_threads = 3;
+
+  // Rows per batch the input table is fed to Acero in (default 65536).
+  // Smaller batches give more parallelism.
+  optional int64 batch_size = 4;
+}
+
+message Step {
+  oneof step {
+    FilterStep filter = 1;
+    ProjectStep project = 2;
+    AggregateStep aggregate = 3;
+    JoinStep join = 4;
+    OrderByStep order_by = 5;
+    LimitStep limit = 6;
+  }
+}
+
+// Keep rows for which `expr` is true (NULL counts as false).
+message FilterStep {
+  string expr = 1;
+}
+
+// Replace the columns with `columns`, in order (SQL SELECT). A column may use
+// names defined earlier in the same step.
+message ProjectStep {
+  repeated NamedExpression columns = 1;
+}
+
+message NamedExpression {
+  // Output column name. May be empty when `expr` is a bare column name.
+  string name = 1;
+  string expr = 2;
+}
+
+// Group by `keys` (column names) and compute `aggregates`. With no keys, one
+// row over the whole input. Output: the keys, then the aggregates, in order.
+message AggregateStep {
+  repeated string keys = 1;
+  repeated Aggregate aggregates = 2;
+}
+
+message Aggregate {
+  // sum, mean (avg), min, max, count, count_all (count(*)), count_distinct,
+  // product, stddev / stddev_samp, stddev_pop, variance / var_samp, var_pop,
+  // approximate_median.
+  string function = 1;
+  // Input expression; empty for count_all.
+  string expr = 2;
+  // Output column name.
+  string name = 3;
+}
+
+enum JoinType {
+  JOIN_TYPE_INNER = 0;
+  JOIN_TYPE_LEFT_OUTER = 1;
+  JOIN_TYPE_RIGHT_OUTER = 2;
+  JOIN_TYPE_FULL_OUTER = 3;
+  JOIN_TYPE_LEFT_SEMI = 4;
+  JOIN_TYPE_LEFT_ANTI = 5;
+  JOIN_TYPE_RIGHT_SEMI = 6;
+  JOIN_TYPE_RIGHT_ANTI = 7;
+}
+
+// A Parquet table loaded once, when the stage is configured, and reused for
+// every payload.
+message SideTable {
+  // Parquet file or directory of Parquet files (as parquet_arrow_source).
+  string path = 1;
+  // Columns to read; empty reads all.
+  repeated string columns = 2;
+  // Filesystem selection and options, as for the other Arrow stages.
+  .flowpipe.v1.arrow.common.Common common = 3;
+}
+
+// Hash join of the current rows (left) with a side table (right, the build
+// side). Key columns must have the same types on both sides.
+message JoinStep {
+  SideTable table = 1;
+  repeated string left_keys = 2;
+  repeated string right_keys = 3;
+  JoinType type = 4;
+  // Suffixes for column names present on both sides (defaults "" and
+  // "_right").
+  optional string left_suffix = 5;
+  optional string right_suffix = 6;
+}
+
+message SortKey {
+  string field = 1;
+  bool descending = 2;
+  // Nulls sort last unless set.
+  bool nulls_first = 3;
+}
+
+message OrderByStep {
+  repeated SortKey keys = 1;
+}
+
+// Keep `count` rows after skipping `offset`. Needs a defined row order: the
+// input order, or an order_by step (aggregate and join do not keep order).
+message LimitStep {
+  int64 count = 1;
+  int64 offset = 2;
+}

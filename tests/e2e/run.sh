@@ -571,8 +571,10 @@ sc_a04_parquet_dataset() {
   drv expect-table --file $d/ds2.csv --rows $ROWS --drop flag --sort
 }
 
-# Several payloads into one file. The Arrow file sinks open their output per
-# payload, so only the last batch survives; reported as a known issue.
+# Several payloads into one file. parquet_arrow_sink keeps one writer open
+# across payloads and must keep every row. The ORC and CSV sinks still open
+# their output per payload, so only the last batch survives; reported as a
+# known issue.
 sc_a05_multi_payload_files() {
   local d=/data/a05 sink ext rc=0
   drv prepare $d
@@ -589,8 +591,12 @@ sc_a05_multi_payload_files() {
       drv cat --out "$d/batches-$sink.csv" "$d/batches.$ext"
     fi
     if ! drv expect-table --json --file "$d/batches-$sink.csv" --rows $ROWS; then
-      known "${sink}_arrow_sink: with several payloads per run (OUTPUT_TYPE_RECORD_BATCH) the file is" \
-        "reopened per payload and only the last batch is kept"
+      if [[ $sink == parquet ]]; then
+        rc=1
+      else
+        known "${sink}_arrow_sink: with several payloads per run (OUTPUT_TYPE_RECORD_BATCH) the file is" \
+          "reopened per payload and only the last batch is kept"
+      fi
     fi
   done
   return $rc

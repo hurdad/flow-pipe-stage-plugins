@@ -70,7 +70,7 @@ std::string StemOf(const std::string& path) {
 
 TEST(ArrowPluginDlopen, EveryArrowPluginLoadsIntoOneProcess) {
   const auto paths = PluginPaths();
-  ASSERT_EQ(paths.size(), 7u);
+  ASSERT_EQ(paths.size(), 8u);
   for (const auto& path : paths) {
     auto plugin = Load(path);
     ASSERT_NE(plugin.create, nullptr) << path;

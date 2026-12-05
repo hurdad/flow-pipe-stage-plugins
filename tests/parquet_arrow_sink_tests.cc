@@ -3,12 +3,14 @@
 #include <arrow/dataset/file_parquet.h>
 #include <arrow/dataset/partition.h>
 #include <arrow/filesystem/api.h>
+#include <arrow/json/from_string.h>
 #include <parquet/arrow/reader.h>
 #include <parquet/file_reader.h>
 #include <parquet/metadata.h>
 
 #include <atomic>
 #include <filesystem>
+#include <thread>
 
 #include "arrow_stage_test_support.h"
 
@@ -67,14 +69,16 @@ TEST(ParquetArrowSinkTest, WritesArrowTableToParquet) {
   auto path = MakeTempPath("output.parquet");
   auto expected = BuildSampleTable();
 
-  ParquetArrowSink stage;
-  auto config = BuildPathConfig(path);
+  {
+    ParquetArrowSink stage;
+    auto config = BuildPathConfig(path);
 
-  ASSERT_TRUE(stage.configure(config));
+    ASSERT_TRUE(stage.configure(config));
 
-  flowpipe::StageContext ctx;
-  auto payload = SerializeTablePayload(expected);
-  stage.consume(ctx, payload);
+    flowpipe::StageContext ctx;
+    auto payload = SerializeTablePayload(expected);
+    stage.consume(ctx, payload);
+  }  // the destructor writes the footer
 
   auto input_result = arrow::io::ReadableFile::Open(path.string());
   ASSERT_TRUE(input_result.ok());
@@ -230,45 +234,47 @@ TEST(ParquetArrowSinkTest, EnumMappingsCoverEveryValue) {
 
 TEST(ParquetArrowSinkTest, AppliesEveryWriterPropertyEnabled) {
   auto path = MakeTempPath("enabled.parquet");
-  ParquetArrowSink stage;
-  EXPECT_EQ(stage.name(), "parquet_arrow_sink");
-  ASSERT_TRUE(stage.configure(ConfigFromJson(R"({
-    "writer_properties": {
-      "dictionary_page_size_limit": 1048576,
-      "write_batch_size": 512,
-      "max_row_group_length": 1,
-      "data_page_size": 1048576,
-      "max_rows_per_page": 1000,
-      "data_page_version": "DATA_PAGE_VERSION_V2",
-      "version": "PARQUET_VERSION_2_6",
-      "created_by": "flowpipe-coverage-test",
-      "store_decimal_as_integer": true,
-      "page_checksum_enabled": true,
-      "size_statistics_level": "SIZE_STATISTICS_LEVEL_COLUMN_CHUNK",
-      "dictionary_enabled": true,
-      "statistics_enabled": true,
-      "page_index_enabled": true,
-      "encoding": "ENCODING_PLAIN",
-      "compression": "COMPRESSION_ZSTD",
-      "compression_level": 3,
-      "max_statistics_size": 4096,
-      "sorting_columns": [{"column_index": 0, "descending": false, "nulls_first": true}],
-      "column_properties": {
-        "id": {
-          "dictionary_enabled": false,
-          "statistics_enabled": false,
-          "page_index_enabled": false,
-          "encoding": "ENCODING_DELTA_BINARY_PACKED",
-          "compression": "COMPRESSION_GZIP",
-          "compression_level": 1
-        },
-        "name": {"dictionary_enabled": true, "statistics_enabled": true, "page_index_enabled": true}
+  {
+    ParquetArrowSink stage;
+    EXPECT_EQ(stage.name(), "parquet_arrow_sink");
+    ASSERT_TRUE(stage.configure(ConfigFromJson(R"({
+      "writer_properties": {
+        "dictionary_page_size_limit": 1048576,
+        "write_batch_size": 512,
+        "max_row_group_length": 1,
+        "data_page_size": 1048576,
+        "max_rows_per_page": 1000,
+        "data_page_version": "DATA_PAGE_VERSION_V2",
+        "version": "PARQUET_VERSION_2_6",
+        "created_by": "flowpipe-coverage-test",
+        "store_decimal_as_integer": true,
+        "page_checksum_enabled": true,
+        "size_statistics_level": "SIZE_STATISTICS_LEVEL_COLUMN_CHUNK",
+        "dictionary_enabled": true,
+        "statistics_enabled": true,
+        "page_index_enabled": true,
+        "encoding": "ENCODING_PLAIN",
+        "compression": "COMPRESSION_ZSTD",
+        "compression_level": 3,
+        "max_statistics_size": 4096,
+        "sorting_columns": [{"column_index": 0, "descending": false, "nulls_first": true}],
+        "column_properties": {
+          "id": {
+            "dictionary_enabled": false,
+            "statistics_enabled": false,
+            "page_index_enabled": false,
+            "encoding": "ENCODING_DELTA_BINARY_PACKED",
+            "compression": "COMPRESSION_GZIP",
+            "compression_level": 1
+          },
+          "name": {"dictionary_enabled": true, "statistics_enabled": true, "page_index_enabled": true}
+        }
       }
-    }
-  })",
-                                             path)));
-  flowpipe::StageContext ctx;
-  stage.consume(ctx, SerializeTablePayload(BuildSampleTable()));
+    })",
+                                               path)));
+    flowpipe::StageContext ctx;
+    stage.consume(ctx, SerializeTablePayload(BuildSampleTable()));
+  }
 
   auto reader = OpenParquet(path);
   ASSERT_NE(reader, nullptr);
@@ -282,16 +288,18 @@ TEST(ParquetArrowSinkTest, AppliesEveryWriterPropertyEnabled) {
 
 TEST(ParquetArrowSinkTest, ContentDefinedChunkingOptions) {
   auto path = MakeTempPath("cdc.parquet");
-  ParquetArrowSink stage;
-  ASSERT_TRUE(stage.configure(ConfigFromJson(R"({
-    "writer_properties": {
-      "content_defined_chunking_enabled": true,
-      "content_defined_chunking_options": {"min_chunk_size": 262144, "max_chunk_size": 1048576, "norm_level": 1}
-    }
-  })",
-                                             path)));
-  flowpipe::StageContext ctx;
-  stage.consume(ctx, SerializeTablePayload(BuildSampleTable()));
+  {
+    ParquetArrowSink stage;
+    ASSERT_TRUE(stage.configure(ConfigFromJson(R"({
+      "writer_properties": {
+        "content_defined_chunking_enabled": true,
+        "content_defined_chunking_options": {"min_chunk_size": 262144, "max_chunk_size": 1048576, "norm_level": 1}
+      }
+    })",
+                                               path)));
+    flowpipe::StageContext ctx;
+    stage.consume(ctx, SerializeTablePayload(BuildSampleTable()));
+  }
   auto table = ReadParquet(path);
   ASSERT_NE(table, nullptr);
   EXPECT_EQ(table->num_rows(), 2);
@@ -299,25 +307,27 @@ TEST(ParquetArrowSinkTest, ContentDefinedChunkingOptions) {
 
 TEST(ParquetArrowSinkTest, AppliesEveryWriterPropertyDisabled) {
   auto path = MakeTempPath("disabled.parquet");
-  ParquetArrowSink stage;
-  ASSERT_TRUE(stage.configure(ConfigFromJson(R"({
-    "row_group_size": 1,
-    "common": {"compression": "COMPRESSION_GZIP"},
-    "writer_properties": {
-      "version": "PARQUET_VERSION_1_0",
-      "data_page_version": "DATA_PAGE_VERSION_V1",
-      "size_statistics_level": "SIZE_STATISTICS_LEVEL_NONE",
-      "store_decimal_as_integer": false,
-      "page_checksum_enabled": false,
-      "dictionary_enabled": false,
-      "statistics_enabled": false,
-      "page_index_enabled": false,
-      "content_defined_chunking_enabled": false
-    }
-  })",
-                                             path)));
-  flowpipe::StageContext ctx;
-  stage.consume(ctx, SerializeTablePayload(BuildSampleTable()));
+  {
+    ParquetArrowSink stage;
+    ASSERT_TRUE(stage.configure(ConfigFromJson(R"({
+      "row_group_size": 1,
+      "common": {"compression": "COMPRESSION_GZIP"},
+      "writer_properties": {
+        "version": "PARQUET_VERSION_1_0",
+        "data_page_version": "DATA_PAGE_VERSION_V1",
+        "size_statistics_level": "SIZE_STATISTICS_LEVEL_NONE",
+        "store_decimal_as_integer": false,
+        "page_checksum_enabled": false,
+        "dictionary_enabled": false,
+        "statistics_enabled": false,
+        "page_index_enabled": false,
+        "content_defined_chunking_enabled": false
+      }
+    })",
+                                               path)));
+    flowpipe::StageContext ctx;
+    stage.consume(ctx, SerializeTablePayload(BuildSampleTable()));
+  }
 
   auto reader = OpenParquet(path);
   ASSERT_NE(reader, nullptr);
@@ -398,33 +408,171 @@ TEST(ParquetArrowSinkTest, SkipsWhenStoppedEmptyOrUnreadable) {
   flowpipe::StageContext ctx;
   stage.consume(ctx, flowpipe::Payload{});
   EXPECT_FALSE(std::filesystem::exists(path));
-  stage.consume(ctx, GarbagePayload());
+  EXPECT_THROW(stage.consume(ctx, GarbagePayload()), std::runtime_error)
+      << "an unreadable payload fails the flow";
   EXPECT_FALSE(std::filesystem::exists(path));
 }
 
-TEST(ParquetArrowSinkTest, FailuresAreLoggedNotThrown) {
+TEST(ParquetArrowSinkTest, OpenAndWriteFailuresThrow) {
   flowpipe::StageContext ctx;
   auto payload = SerializeTablePayload(BuildSampleTable());
 
   ParquetArrowSink unresolvable;
   ASSERT_TRUE(unresolvable.configure(
       ConfigFromJson(R"({"path": "not-a-uri", "common": {"filesystem": "FILE_SYSTEM_S3"}})")));
-  EXPECT_NO_THROW(unresolvable.consume(ctx, payload));
+  EXPECT_THROW(unresolvable.consume(ctx, payload), std::runtime_error);
 
   auto dir = MakeTempPath("a_directory");
   std::filesystem::create_directories(dir);
   ParquetArrowSink unopenable;
   ASSERT_TRUE(unopenable.configure(BuildPathConfig(dir)));
-  EXPECT_NO_THROW(unopenable.consume(ctx, payload));
+  EXPECT_THROW(unopenable.consume(ctx, payload), std::runtime_error);
 
-  // Snappy takes no compression level: WriteTable fails. (It still leaves a
-  // footer-only, zero-row file at the path; see the audit notes.)
+  // Every write to /dev/full fails with ENOSPC.
+  if (std::filesystem::exists("/dev/full")) {
+    ParquetArrowSink full;
+    ASSERT_TRUE(full.configure(BuildPathConfig("/dev/full")));
+    EXPECT_THROW(full.consume(ctx, payload), std::runtime_error);
+  }
+
+  // Snappy takes no compression level: the column writer cannot be created.
   auto bad_level_path = MakeTempPath("bad_level.parquet");
   ParquetArrowSink unwritable;
   ASSERT_TRUE(unwritable.configure(ConfigFromJson(
       R"({"writer_properties": {"compression": "COMPRESSION_SNAPPY", "compression_level": 1}})",
       bad_level_path)));
-  EXPECT_NO_THROW(unwritable.consume(ctx, payload));
+  EXPECT_THROW(unwritable.consume(ctx, payload), std::runtime_error);
+}
+
+namespace {
+std::shared_ptr<arrow::Table> MakeIdNameTable(int64_t first, int64_t count) {
+  arrow::Int64Builder ids;
+  arrow::StringBuilder names;
+  for (int64_t i = first; i < first + count; ++i) {
+    EXPECT_TRUE(ids.Append(i).ok());
+    EXPECT_TRUE(names.Append("row-" + std::to_string(i)).ok());
+  }
+  auto schema =
+      arrow::schema({arrow::field("id", arrow::int64()), arrow::field("name", arrow::utf8())});
+  return arrow::Table::Make(schema, {ids.Finish().ValueOrDie(), names.Finish().ValueOrDie()});
+}
+
+flowpipe::Payload RecordBatchPayload(const std::shared_ptr<arrow::Table>& table) {
+  auto batch = table->CombineChunksToBatch().ValueOrDie();
+  return SerializeTablePayload(arrow::Table::FromRecordBatches({batch}).ValueOrDie());
+}
+}  // namespace
+
+TEST(ParquetArrowSinkTest, AppendsEveryPayloadToOneFile) {
+  auto path = MakeTempPath("appended.parquet");
+  std::vector<std::shared_ptr<arrow::Table>> parts = {MakeIdNameTable(0, 3), MakeIdNameTable(3, 5),
+                                                      MakeIdNameTable(8, 1), MakeIdNameTable(9, 4)};
+  {
+    ParquetArrowSink stage;
+    ASSERT_TRUE(stage.configure(BuildPathConfig(path)));
+    flowpipe::StageContext ctx;
+    for (size_t i = 0; i < parts.size(); ++i) {
+      // Alternate whole-table and record-batch payloads.
+      stage.consume(ctx,
+                    i % 2 == 0 ? SerializeTablePayload(parts[i]) : RecordBatchPayload(parts[i]));
+    }
+    stage.consume(ctx, flowpipe::Payload{});  // ignored
+  }
+  auto table = ReadParquet(path);
+  ASSERT_NE(table, nullptr);
+  auto expected = arrow::ConcatenateTables(parts).ValueOrDie();
+  EXPECT_EQ(table->num_rows(), 13);
+  EXPECT_TRUE(table->Equals(*expected)) << table->ToString();
+}
+
+TEST(ParquetArrowSinkTest, RowGroupsSpanPayloads) {
+  auto path = MakeTempPath("row_groups.parquet");
+  {
+    ParquetArrowSink stage;
+    ASSERT_TRUE(stage.configure(ConfigFromJson(R"({"row_group_size": 4})", path)));
+    flowpipe::StageContext ctx;
+    for (int64_t i = 0; i < 5; ++i) {
+      stage.consume(ctx, SerializeTablePayload(MakeIdNameTable(i * 2, 2)));
+    }
+  }
+  auto reader = OpenParquet(path);
+  ASSERT_NE(reader, nullptr);
+  auto metadata = reader->parquet_reader()->metadata();
+  EXPECT_EQ(metadata->num_rows(), 10);
+  EXPECT_EQ(metadata->num_row_groups(), 3) << "4 + 4 + 2 rows, not one row group per payload";
+}
+
+TEST(ParquetArrowSinkTest, SchemaMismatchThrows) {
+  auto path = MakeTempPath("mismatch.parquet");
+  {
+    ParquetArrowSink stage;
+    ASSERT_TRUE(stage.configure(BuildPathConfig(path)));
+    flowpipe::StageContext ctx;
+    stage.consume(ctx, SerializeTablePayload(MakeIdNameTable(0, 2)));
+    auto other = arrow::Table::Make(
+        arrow::schema({arrow::field("id", arrow::int32())}),
+        {arrow::json::ArrayFromJSONString(arrow::int32(), "[1, 2]").ValueOrDie()});
+    EXPECT_THROW(stage.consume(ctx, SerializeTablePayload(other)), std::runtime_error);
+  }
+  auto table = ReadParquet(path);
+  ASSERT_NE(table, nullptr) << "the rows before the mismatch are still a valid file";
+  EXPECT_EQ(table->num_rows(), 2);
+}
+
+TEST(ParquetArrowSinkTest, DestructorClosesAValidFile) {
+  auto path = MakeTempPath("closed.parquet");
+  auto* stage = new ParquetArrowSink();
+  ASSERT_TRUE(stage->configure(BuildPathConfig(path)));
+  flowpipe::StageContext ctx;
+  stage->consume(ctx, SerializeTablePayload(MakeIdNameTable(0, 7)));
+  {
+    auto input = arrow::io::ReadableFile::Open(path.string());
+    ASSERT_TRUE(input.ok());
+    EXPECT_FALSE(parquet::arrow::OpenFile(*input, arrow::default_memory_pool()).ok())
+        << "no footer before the stage is destroyed";
+  }
+  delete stage;
+  auto table = ReadParquet(path);
+  ASSERT_NE(table, nullptr);
+  EXPECT_TRUE(table->Equals(*MakeIdNameTable(0, 7)));
+}
+
+TEST(ParquetArrowSinkTest, ReconfigureClosesTheOpenFile) {
+  auto first = MakeTempPath("first.parquet");
+  auto second = MakeTempPath("second.parquet");
+  ParquetArrowSink stage;
+  flowpipe::StageContext ctx;
+  ASSERT_TRUE(stage.configure(BuildPathConfig(first)));
+  stage.consume(ctx, SerializeTablePayload(MakeIdNameTable(0, 2)));
+  ASSERT_TRUE(stage.configure(BuildPathConfig(second)));
+  auto table = ReadParquet(first);
+  ASSERT_NE(table, nullptr);
+  EXPECT_EQ(table->num_rows(), 2);
+}
+
+TEST(ParquetArrowSinkTest, ConcurrentPayloadsShareTheWriter) {
+  auto path = MakeTempPath("concurrent.parquet");
+  {
+    ParquetArrowSink stage;
+    ASSERT_TRUE(stage.configure(BuildPathConfig(path)));
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+      threads.emplace_back([&stage, t]() {
+        flowpipe::StageContext ctx;
+        for (int i = 0; i < 25; ++i) {
+          stage.consume(ctx, SerializeTablePayload(MakeIdNameTable((t * 25 + i) * 10, 10)));
+        }
+      });
+    }
+    for (auto& thread : threads) {
+      thread.join();
+    }
+  }
+  auto table = ReadParquet(path);
+  ASSERT_NE(table, nullptr);
+  ASSERT_EQ(table->num_rows(), 1000);
+  auto sorted = SortTable(table, {arrow::compute::SortKey("id")}).ValueOrDie();
+  EXPECT_TRUE(sorted->Equals(*MakeIdNameTable(0, 1000)));
 }
 
 TEST(ParquetArrowSinkTest, PluginEntryPointsCreateAndDestroy) {

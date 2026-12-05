@@ -40,9 +40,10 @@ component_management:
         threshold: 1%
   individual_components:
     - component_id: arrow
-      name: Arrow (CSV, JSON, ORC, Parquet)
+      name: Arrow (CSV, JSON, ORC, Parquet, Acero)
       paths:
         - stages/*_arrow_*/**
+        - stages/arrow_acero_transform/**
         - util/arrow.h
     - component_id: file
       name: File source/sink

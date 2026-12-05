@@ -11,6 +11,7 @@
 //   as:<type>      read back as <type>, values preserved (documented conversion)
 //   sink-error     the sink logged an error and wrote nothing readable; it does
 //                  not throw, so under flow_runtime the job still exits 0
+//   sink-throws    the sink threw, failing the flow (parquet_arrow_sink)
 //   source-error   the sink wrote a file, the source refuses it
 //   json-reject    json_arrow_source refuses the JSON for this type
 //   n/a            the format cannot express the type at all (JSON only)
@@ -1076,9 +1077,9 @@ const std::map<std::string, std::vector<std::string>>& Expected() {
       {"duration[ms]", {"as:int64", "sink-error", "exact", "json-reject"}},
       {"duration[us]", {"as:int64", "sink-error", "exact", "json-reject"}},
       {"duration[ns]", {"as:int64", "sink-error", "exact", "json-reject"}},
-      {"interval[month]", {"sink-error", "sink-error", "sink-error", "n/a"}},
-      {"interval[day_time]", {"sink-error", "sink-error", "sink-error", "n/a"}},
-      {"interval[month_day_nano]", {"sink-error", "sink-error", "sink-error", "n/a"}},
+      {"interval[month]", {"sink-throws", "sink-error", "sink-error", "n/a"}},
+      {"interval[day_time]", {"sink-throws", "sink-error", "sink-error", "n/a"}},
+      {"interval[month_day_nano]", {"sink-throws", "sink-error", "sink-error", "n/a"}},
       {"list<int32>", {"exact", "exact", "sink-error", "as:list<item: int64>"}},
       {"large_list<string>",
        {"as:list<element: string>", "as:list<item: string>", "sink-error",
@@ -1091,13 +1092,13 @@ const std::map<std::string, std::vector<std::string>>& Expected() {
         "as:struct<a: int64, b: struct<c: string, d: list<item: double>>>"}},
       {"map<string,int32>", {"exact", "exact", "sink-error", "n/a"}},
       {"dense_union<int32,string>",
-       {"sink-error", "as:sparse_union<_union_0: int32=0, _union_1: string=1>", "sink-error",
+       {"sink-throws", "as:sparse_union<_union_0: int32=0, _union_1: string=1>", "sink-error",
         "n/a"}},
       {"sparse_union<int32,string>",
-       {"sink-error", "as:sparse_union<_union_0: int32=0, _union_1: string=1>", "sink-error",
+       {"sink-throws", "as:sparse_union<_union_0: int32=0, _union_1: string=1>", "sink-error",
         "n/a"}},
       {"dictionary<int32,string>", {"as:string", "sink-error", "as:string", "n/a"}},
-      {"run_end_encoded<int32,string>", {"sink-error", "sink-error", "sink-error", "n/a"}},
+      {"run_end_encoded<int32,string>", {"sink-throws", "sink-error", "sink-error", "n/a"}},
   };
   // EXPECTED-END
   return expected;
