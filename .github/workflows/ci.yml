@@ -287,7 +287,7 @@ jobs:
     env:
       E2E_PRUNE: "1"
       FLOW_PIPE_TAG: main-ubuntu26.04
-      E2E_SUITES: core arrow
+      E2E_SUITES: core arrow kafka
     steps:
       # The plugin image (flow-pipe dev + Arrow + OpenCV) and its build cache
       # nearly fill the runner's disk; SeaweedFS then turns read-only and
@@ -325,40 +325,3 @@ jobs:
           echo "::error title=tests/e2e/run.sh failed::${out}"
           exit 1
 
-  e2e-kafka:
-    name: End-to-end flows (Kafka)
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    env:
-      E2E_PRUNE: "1"
-      FLOW_PIPE_TAG: main-ubuntu26.04
-      E2E_KAFKA: "1"
-      E2E_SUITES: kafka
-    steps:
-      # The plugin image (flow-pipe dev + Arrow + OpenCV) and its build cache
-      # nearly fill the runner's disk; SeaweedFS then turns read-only and
-      # generated flow files come out empty. Drop toolchains this job never
-      # uses.
-      - name: Free disk space
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell
-          docker system prune -af >/dev/null
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Run tests/e2e/run.sh (Kafka scenarios)
-        run: |
-          set -o pipefail
-          export E2E_LOG_DIR="$RUNNER_TEMP/e2e-logs"
-          if tests/e2e/run.sh 2>&1 | tee e2e.log; then
-            exit 0
-          fi
-          out=$(tail -n 60 e2e.log)
-          out=${out//'%'/'%25'}; out=${out//$'\r'/'%0D'}; out=${out//$'\n'/'%0A'}
-          echo "::error title=tests/e2e/run.sh (Kafka) failed::${out}"
-          exit 1

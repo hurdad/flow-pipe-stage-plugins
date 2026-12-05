@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # End-to-end tests: real flows through flow_runtime (the plugin image built
 # from the repository Dockerfile) against real NATS/JetStream, Redis,
-# SeaweedFS (S3) and, with E2E_KAFKA=1, Kafka. See tests/e2e/README.md.
+# SeaweedFS (S3) and Kafka. See tests/e2e/README.md.
 #
 # Environment:
 #   FLOW_PIPE_TAG    flow-pipe base image tag (default main-ubuntu26.04)
 #   E2E_IMAGE        plugin image tag to build/use (default fpsp-e2e:local)
 #   E2E_SKIP_BUILD=1 use an existing E2E_IMAGE instead of building it
-#   E2E_SUITES       space-separated: core arrow kafka (default "core arrow",
-#                    plus kafka when E2E_KAFKA=1)
+#   E2E_SUITES       space-separated: core arrow kafka (default all three;
+#                    E2E_KAFKA=0 drops kafka from the default)
 #   E2E_ONLY         regex: run only the scenarios whose name matches
 #   E2E_KEEP=1       leave the services running afterwards
 #   E2E_LOG_DIR      where per-scenario logs go (default: a temp dir)
@@ -18,7 +18,7 @@ E2E_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export FLOW_PIPE_TAG=${FLOW_PIPE_TAG:-main-ubuntu26.04}
 export E2E_IMAGE=${E2E_IMAGE:-fpsp-e2e:local}
 export E2E_DRAIN_TIMEOUT_MS=${E2E_DRAIN_TIMEOUT_MS:-5000}
-E2E_KAFKA=${E2E_KAFKA:-0}
+E2E_KAFKA=${E2E_KAFKA:-1}
 if [[ -z "${E2E_SUITES:-}" ]]; then
   E2E_SUITES="core arrow"
   [[ "$E2E_KAFKA" == 1 ]] && E2E_SUITES+=" kafka"
@@ -699,7 +699,7 @@ sc_a08_alltypes_s3() {
 }
 
 # ---------------------------------------------------------------------------
-# Kafka scenarios (E2E_KAFKA=1)
+# Kafka scenarios (suite "kafka")
 # ---------------------------------------------------------------------------
 kt() {
   local tool=$1

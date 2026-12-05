@@ -2,15 +2,14 @@
 
 Real flows run by `flow_runtime` in the plugin image (the repository
 `Dockerfile`, target `runtime`), against real services: NATS with JetStream,
-Redis, SeaweedFS (S3) and, optionally, Kafka. Every one of the 26 stages
-appears in at least one flow whose output is checked (Kafka with
-`E2E_KAFKA=1`).
+Redis, SeaweedFS (S3) and Kafka. Every one of the 26 stages appears in at
+least one flow whose output is checked.
 
 ```bash
 tests/e2e/run.sh                                   # build the image, run core + arrow
 FLOW_PIPE_TAG=fix-ubuntu26.04 tests/e2e/run.sh     # another flow-pipe base image
-E2E_KAFKA=1 tests/e2e/run.sh                       # also the Kafka scenarios
-E2E_SUITES=kafka tests/e2e/run.sh                  # only Kafka (CI's e2e-kafka job)
+E2E_KAFKA=0 tests/e2e/run.sh                       # skip the Kafka scenarios
+E2E_SUITES=kafka tests/e2e/run.sh                  # only Kafka
 E2E_SKIP_BUILD=1 E2E_ONLY='s0[1-4]' tests/e2e/run.sh  # reuse the image, a subset
 ```
 
@@ -19,7 +18,7 @@ E2E_SKIP_BUILD=1 E2E_ONLY='s0[1-4]' tests/e2e/run.sh  # reuse the image, a subse
 | `FLOW_PIPE_TAG` | `main-ubuntu26.04` | flow-pipe base image tag (`ghcr.io/hurdad/flow-pipe-{dev,runtime}`) |
 | `E2E_IMAGE` | `fpsp-e2e:local` | tag of the plugin image built (or reused) |
 | `E2E_SKIP_BUILD` | `0` | `1`: use an existing `E2E_IMAGE` |
-| `E2E_SUITES` | `core arrow` (+ `kafka` with `E2E_KAFKA=1`) | suites to run |
+| `E2E_SUITES` | `core arrow kafka` (`kafka` left out with `E2E_KAFKA=0`) | suites to run |
 | `E2E_ONLY` | `.` | regex on scenario names |
 | `E2E_KEEP` | `0` | `1`: leave the services up afterwards |
 | `E2E_LOG_DIR` | a temp dir | per-scenario driver and runtime logs |
@@ -173,6 +172,7 @@ summary):
 
 ## CI
 
-`.github/workflows/ci.yml` runs `run.sh` in two jobs, `e2e` (core and arrow)
-and `e2e-kafka` (`E2E_SUITES=kafka`), with `FLOW_PIPE_TAG=main-ubuntu26.04`.
-On failure the tail of the output is published as an `::error` annotation.
+`.github/workflows/ci.yml` runs `run.sh` in one job, `e2e`, with all three
+suites (core, arrow, kafka) and `FLOW_PIPE_TAG=main-ubuntu26.04`. On failure
+each failed scenario is published as its own `::error` annotation, followed
+by the tail of the output.
