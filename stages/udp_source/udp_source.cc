@@ -2,6 +2,7 @@
 #include <netdb.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -9,6 +10,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -34,10 +36,21 @@ void CloseSocket(int& fd) {
   }
 }
 
-void UnlinkUnixSocket(const std::string& path) {
-  if (!path.empty()) {
-    unlink(path.c_str());
+// Removes a stale unix socket at path. Refuses (returns false) when the path
+// exists and is not a socket, so a misconfigured path cannot delete a file.
+bool UnlinkUnixSocket(const std::string& path) {
+  if (path.empty()) {
+    return true;
   }
+  struct stat st{};
+  if (lstat(path.c_str(), &st) != 0) {
+    return errno == ENOENT;
+  }
+  if (!S_ISSOCK(st.st_mode)) {
+    FP_LOG_ERROR("udp_source refusing to unlink non-socket path: " + path);
+    return false;
+  }
+  return unlink(path.c_str()) == 0 || errno == ENOENT;
 }
 
 bool BindUnixSocket(const std::string& path, int& out_fd) {
@@ -56,7 +69,10 @@ bool BindUnixSocket(const std::string& path, int& out_fd) {
   std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path.c_str());
   const auto addr_len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + path.size() + 1);
 
-  UnlinkUnixSocket(path);
+  if (!UnlinkUnixSocket(path)) {
+    CloseSocket(fd);
+    return false;
+  }
   if (bind(fd, reinterpret_cast<const sockaddr*>(&addr), addr_len) != 0) {
     CloseSocket(fd);
     return false;
@@ -199,49 +215,51 @@ class UdpSource final : public ISourceStage, public ConfigurableStage {
   // ISourceStage
   // ------------------------------------------------------------
   bool produce(StageContext& ctx, Payload& payload) override {
-    if (ctx.stop.stop_requested()) {
-      FP_LOG_DEBUG("udp_source stop requested, skipping produce");
-      return false;
-    }
-
     if (socket_fd_ < 0) {
-      FP_LOG_ERROR("udp_source socket not configured");
-      return false;
+      throw std::runtime_error("udp_source socket not configured");
     }
 
-    pollfd poll_fd{};
-    poll_fd.fd = socket_fd_;
-    poll_fd.events = POLLIN;
+    // An idle poll timeout is not end-of-stream: keep waiting until a
+    // datagram arrives or a stop is requested.
+    std::vector<char> buffer;
+    while (!ctx.stop.stop_requested()) {
+      pollfd poll_fd{};
+      poll_fd.fd = socket_fd_;
+      poll_fd.events = POLLIN;
 
-    int poll_result = poll(&poll_fd, 1, poll_timeout_ms_);
-    if (poll_result < 0) {
-      FP_LOG_ERROR(std::string("udp_source poll failed: ") + strerror(errno));
-      return false;
+      int poll_result = poll(&poll_fd, 1, poll_timeout_ms_);
+      if (poll_result < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        throw std::runtime_error(std::string("udp_source poll failed: ") + strerror(errno));
+      }
+
+      if (poll_result == 0 || (poll_fd.revents & POLLIN) == 0) {
+        continue;
+      }
+
+      buffer.resize(max_payload_size_);
+      ssize_t received =
+          recvfrom(socket_fd_, buffer.data(), buffer.size(), MSG_DONTWAIT, nullptr, nullptr);
+      if (received < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+          continue;
+        }
+        throw std::runtime_error(std::string("udp_source recvfrom failed: ") + strerror(errno));
+      }
+
+      auto payload_buffer = AllocatePayloadBuffer(static_cast<size_t>(received));
+      if (received > 0) {
+        std::memcpy(payload_buffer.get(), buffer.data(), static_cast<size_t>(received));
+      }
+
+      payload = Payload(std::move(payload_buffer), static_cast<size_t>(received));
+      return true;
     }
 
-    if (poll_result == 0 || (poll_fd.revents & POLLIN) == 0) {
-      return false;
-    }
-
-    std::vector<char> buffer(max_payload_size_);
-    ssize_t received = recvfrom(socket_fd_, buffer.data(), buffer.size(), 0, nullptr, nullptr);
-    if (received < 0) {
-      FP_LOG_ERROR(std::string("udp_source recvfrom failed: ") + strerror(errno));
-      return false;
-    }
-
-    auto payload_buffer = AllocatePayloadBuffer(static_cast<size_t>(received));
-    if (!payload_buffer) {
-      FP_LOG_ERROR("udp_source failed to allocate payload");
-      return false;
-    }
-
-    if (received > 0) {
-      std::memcpy(payload_buffer.get(), buffer.data(), static_cast<size_t>(received));
-    }
-
-    payload = Payload(std::move(payload_buffer), static_cast<size_t>(received));
-    return true;
+    FP_LOG_DEBUG("udp_source stop requested");
+    return false;
   }
 
  private:
@@ -255,6 +273,9 @@ class UdpSource final : public ISourceStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

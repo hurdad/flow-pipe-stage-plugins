@@ -3,11 +3,6 @@ cmake_minimum_required(VERSION 3.20)
 project(stage_redis_pubsub_sink LANGUAGES CXX)
 
 # ------------------------------------------------------------
-# Locate installed Flow-Pipe runtime
-# ------------------------------------------------------------
-list(APPEND CMAKE_PREFIX_PATH "/opt/flow-pipe")
-
-# ------------------------------------------------------------
 # Dependencies
 # ------------------------------------------------------------
 find_package(flowpipe REQUIRED)
@@ -49,12 +44,11 @@ add_library(stage_redis_pubsub_sink SHARED
         redis_pubsub_sink.cc
 )
 
-# Flow-Pipe public headers
+# Repository root, for util/ (Flow-Pipe headers come from flowpipe::flowpipe_runtime)
 # ------------------------------------------------------------
 
 target_include_directories(stage_redis_pubsub_sink
         PRIVATE
-        /opt/flow-pipe/include
         ${CMAKE_CURRENT_LIST_DIR}/../../util
 )
 
@@ -101,7 +95,7 @@ set_target_properties(stage_redis_pubsub_sink PROPERTIES
         PREFIX "lib"
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN YES
-        INSTALL_RPATH "$ORIGIN/../lib"
+        INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
 )
 
 # ------------------------------------------------------------
@@ -109,5 +103,5 @@ set_target_properties(stage_redis_pubsub_sink PROPERTIES
 # ------------------------------------------------------------
 
 install(TARGETS stage_redis_pubsub_sink
-        LIBRARY DESTINATION /opt/flow-pipe/plugins
+        LIBRARY DESTINATION ${FLOWPIPE_PLUGIN_INSTALL_DIR}
 )

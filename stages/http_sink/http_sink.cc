@@ -1,11 +1,13 @@
 #include <google/protobuf/struct.pb.h>
 
+#include <cctype>
 #include <curlpp/Easy.hpp>
 #include <curlpp/Exception.hpp>
 #include <curlpp/Infos.hpp>
 #include <curlpp/Options.hpp>
 #include <curlpp/cURLpp.hpp>
 #include <list>
+#include <stdexcept>
 #include <string>
 
 #include "flowpipe/configurable_stage.h"
@@ -29,6 +31,29 @@ HttpSinkConfig::Method ResolveMethod(HttpSinkConfig::Method method) {
 
 std::string BuildHeader(const HttpSinkConfig::Header& header) {
   return header.name() + ": " + header.value();
+}
+
+// Only plain HTTP(S) endpoints: libcurl would otherwise follow file://,
+// gopher:// and friends from a URL taken verbatim from the flow spec.
+bool HasHttpScheme(const std::string& url) {
+  auto starts_with = [&url](const std::string& prefix) {
+    if (url.size() < prefix.size()) {
+      return false;
+    }
+    for (size_t i = 0; i < prefix.size(); ++i) {
+      if (std::tolower(static_cast<unsigned char>(url[i])) != prefix[i]) {
+        return false;
+      }
+    }
+    return true;
+  };
+  return starts_with("http://") || starts_with("https://");
+}
+
+// The response body is not used; without a write callback libcurl writes it
+// to stdout, interleaving remote content with the runtime's own output.
+size_t DiscardResponse(char*, size_t size, size_t nmemb) {
+  return size * nmemb;
 }
 }  // namespace
 
@@ -65,6 +90,11 @@ class HttpSink final : public ISinkStage, public ConfigurableStage {
       return false;
     }
 
+    if (!HasHttpScheme(cfg.url())) {
+      FP_LOG_ERROR("http_sink url must be http:// or https://");
+      return false;
+    }
+
     HttpSinkConfig::Method method = ResolveMethod(cfg.method());
     if (method != HttpSinkConfig::METHOD_POST && method != HttpSinkConfig::METHOD_PUT) {
       FP_LOG_ERROR("http_sink method must be POST or PUT");
@@ -75,15 +105,15 @@ class HttpSink final : public ISinkStage, public ConfigurableStage {
     if (timeout_ms == 0) {
       timeout_ms = 5000;
     }
+    const uint32_t connect_timeout_ms =
+        cfg.connect_timeout_ms() == 0 ? timeout_ms : cfg.connect_timeout_ms();
 
     std::list<std::string> new_headers;
     std::string content_type = cfg.content_type();
     if (content_type.empty()) {
       content_type = "application/json";
     }
-    if (!content_type.empty()) {
-      new_headers.emplace_back("Content-Type: " + content_type);
-    }
+    new_headers.emplace_back("Content-Type: " + content_type);
 
     for (const auto& header : cfg.headers()) {
       if (header.name().empty()) {
@@ -93,17 +123,10 @@ class HttpSink final : public ISinkStage, public ConfigurableStage {
       new_headers.emplace_back(BuildHeader(header));
     }
 
-    request_.reset();
-    request_.setOpt(curlpp::options::Url(cfg.url()));
-    request_.setOpt(curlpp::options::Timeout(timeout_ms));
-    request_.setOpt(curlpp::options::NoSignal(true));
-    if (!new_headers.empty()) {
-      request_.setOpt(curlpp::options::HttpHeader(new_headers));
-    }
-
     config_ = std::move(cfg);
     method_ = method;
     timeout_ms_ = timeout_ms;
+    connect_timeout_ms_ = connect_timeout_ms;
     headers_ = std::move(new_headers);
 
     FP_LOG_INFO("http_sink configured");
@@ -120,18 +143,23 @@ class HttpSink final : public ISinkStage, public ConfigurableStage {
     }
 
     if (config_.url().empty()) {
-      FP_LOG_ERROR("http_sink not configured");
-      return;
+      throw std::runtime_error("http_sink not configured");
     }
 
+    // A transport error or a non-2xx answer means the payload was not
+    // delivered: throw so the runtime fails the flow instead of dropping it.
+    long response_code = 0;
     try {
       request_.reset();
       request_.setOpt(curlpp::options::Url(config_.url()));
-      request_.setOpt(curlpp::options::Timeout(timeout_ms_));
+      // CURLOPT_TIMEOUT takes seconds; the config is in milliseconds.
+      request_.setOpt(curlpp::OptionTrait<long, CURLOPT_TIMEOUT_MS>(timeout_ms_));
+      request_.setOpt(curlpp::OptionTrait<long, CURLOPT_CONNECTTIMEOUT_MS>(connect_timeout_ms_));
+      request_.setOpt(curlpp::OptionTrait<std::string, CURLOPT_PROTOCOLS_STR>("http,https"));
+      request_.setOpt(curlpp::OptionTrait<std::string, CURLOPT_REDIR_PROTOCOLS_STR>("http,https"));
       request_.setOpt(curlpp::options::NoSignal(true));
-      if (!headers_.empty()) {
-        request_.setOpt(curlpp::options::HttpHeader(headers_));
-      }
+      request_.setOpt(curlpp::options::WriteFunction(DiscardResponse));
+      request_.setOpt(curlpp::options::HttpHeader(headers_));
 
       std::string body(reinterpret_cast<const char*>(payload.data()), payload.size);
       request_.setOpt(curlpp::options::PostFields(body));
@@ -144,18 +172,15 @@ class HttpSink final : public ISinkStage, public ConfigurableStage {
       }
 
       request_.perform();
-
-      long response_code = curlpp::infos::ResponseCode::get(request_);
-      if (response_code < 200 || response_code >= 300) {
-        FP_LOG_ERROR("http_sink non-success response: " + std::to_string(response_code));
-        return;
-      }
+      response_code = curlpp::infos::ResponseCode::get(request_);
     } catch (const curlpp::RuntimeError& err) {
-      FP_LOG_ERROR(std::string("http_sink curl runtime error: ") + err.what());
-      return;
+      throw std::runtime_error(std::string("http_sink request failed: ") + err.what());
     } catch (const curlpp::LogicError& err) {
-      FP_LOG_ERROR(std::string("http_sink curl logic error: ") + err.what());
-      return;
+      throw std::runtime_error(std::string("http_sink curl logic error: ") + err.what());
+    }
+
+    if (response_code < 200 || response_code >= 300) {
+      throw std::runtime_error("http_sink non-success response: " + std::to_string(response_code));
     }
 
     FP_LOG_DEBUG("http_sink sent payload");
@@ -165,6 +190,7 @@ class HttpSink final : public ISinkStage, public ConfigurableStage {
   HttpSinkConfig config_{};
   HttpSinkConfig::Method method_{HttpSinkConfig::METHOD_POST};
   uint32_t timeout_ms_{5000};
+  uint32_t connect_timeout_ms_{5000};
   curlpp::Cleanup cleanup_{};
   curlpp::Easy request_{};
   std::list<std::string> headers_{};
@@ -173,6 +199,9 @@ class HttpSink final : public ISinkStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

@@ -1,6 +1,7 @@
 #include <google/protobuf/struct.pb.h>
 #include <nats/nats.h>
 
+#include <stdexcept>
 #include <string>
 
 #include "flowpipe/configurable_stage.h"
@@ -88,22 +89,22 @@ class NatsSink final : public ISinkStage, public ConfigurableStage {
     }
 
     if (!connection_) {
-      FP_LOG_ERROR("nats_sink connection not initialized");
-      return;
+      throw std::runtime_error("nats_sink connection not initialized");
     }
 
+    // Publish only fails once the connection is closed for good (while
+    // reconnecting, the client buffers): the payload is lost, so throw.
     natsStatus status =
         natsConnection_Publish(connection_, subject_.c_str(), payload.data(), payload.size);
     if (status != NATS_OK) {
-      FP_LOG_ERROR("nats_sink publish failed: " + StatusToString(status));
-      return;
+      throw std::runtime_error("nats_sink publish failed: " + StatusToString(status));
     }
 
-    if (flush_timeout_ms_ > 0) {
-      status = natsConnection_FlushTimeout(connection_, flush_timeout_ms_);
-      if (status != NATS_OK) {
-        FP_LOG_ERROR("nats_sink flush failed: " + StatusToString(status));
-      }
+    // A flush timeout during a reconnect is not fatal: the message stays in
+    // the reconnect buffer.
+    status = natsConnection_FlushTimeout(connection_, flush_timeout_ms_);
+    if (status != NATS_OK) {
+      FP_LOG_WARN("nats_sink flush failed: " + StatusToString(status));
     }
   }
 
@@ -138,6 +139,9 @@ class NatsSink final : public ISinkStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

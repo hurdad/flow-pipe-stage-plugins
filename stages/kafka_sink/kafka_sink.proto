@@ -13,8 +13,9 @@ message KafkaSinkConfig {
   // Optional client.id
   string client_id = 3;
 
-  // Optional partition (-1 for partitioner)
-  int32 partition = 4;
+  // Optional partition. Unset or -1 lets the partitioner choose
+  // (RD_KAFKA_PARTITION_UA); a non-negative value pins every message to it.
+  optional int32 partition = 4;
 
   // Additional librdkafka configuration options
   map<string, string> producer_config = 5;

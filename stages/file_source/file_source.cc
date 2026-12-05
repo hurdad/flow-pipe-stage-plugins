@@ -2,7 +2,9 @@
 #include <zlib.h>
 
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -44,6 +46,14 @@ bool ResolveCompression(CompressionType compression, const std::string& path,
 
 bool ReadFileRaw(const std::string& path, size_t max_bytes, std::vector<char>& out,
                  std::string& error) {
+  // An ifstream opens a directory, and tellg() then reports a size near
+  // LLONG_MAX, which ended in std::bad_alloc.
+  std::error_code ec;
+  if (std::filesystem::is_directory(path, ec)) {
+    error = "path is a directory";
+    return false;
+  }
+
   std::ifstream input(path, std::ios::binary);
   if (!input.is_open()) {
     error = "failed to open file";
@@ -100,11 +110,6 @@ bool ReadFileGzip(const std::string& path, size_t max_bytes, std::vector<char>& 
 
     int read = gzread(file, buffer.data(), static_cast<unsigned int>(read_limit));
     if (read > 0) {
-      if (max_bytes > 0 && out.size() + static_cast<size_t>(read) > max_bytes) {
-        error = "gzip data exceeds max_bytes limit";
-        gzclose(file);
-        return false;
-      }
       out.insert(out.end(), buffer.begin(), buffer.begin() + read);
       continue;
     }
@@ -112,20 +117,15 @@ bool ReadFileGzip(const std::string& path, size_t max_bytes, std::vector<char>& 
       break;
     }
 
+    // read < 0: a corrupt or truncated stream.
     int err = 0;
     const char* error_message = gzerror(file, &err);
-    if (err != Z_OK) {
-      error = error_message ? error_message : "gzip read error";
-      gzclose(file);
-      return false;
-    }
-  }
-
-  if (gzclose(file) != Z_OK) {
-    error = "failed to close gzip file";
+    error = error_message ? error_message : "gzip read error";
+    gzclose(file);
     return false;
   }
 
+  gzclose(file);
   return true;
 }
 }  // namespace file_source_internal
@@ -191,37 +191,19 @@ class FileSource final : public ISourceStage, public ConfigurableStage {
       return false;
     }
 
+    // A file that cannot be read is a configuration or environment error,
+    // not an empty stream: throw so the runtime reports the failure.
     std::vector<char> data;
-    switch (compression_) {
-      case FileSourceConfig::COMPRESSION_NONE: {
-        std::string error;
-        if (!file_source_internal::ReadFileRaw(config_.path(), max_bytes_, data, error)) {
-          FP_LOG_ERROR("file_source failed to read file: " + error);
-          return false;
-        }
-        break;
+    std::string error;
+    if (compression_ == FileSourceConfig::COMPRESSION_GZIP) {
+      if (!file_source_internal::ReadFileGzip(config_.path(), max_bytes_, data, error)) {
+        throw std::runtime_error("file_source gzip error: " + error + ": " + config_.path());
       }
-      case FileSourceConfig::COMPRESSION_GZIP: {
-        std::string error;
-        if (!file_source_internal::ReadFileGzip(config_.path(), max_bytes_, data, error)) {
-          FP_LOG_ERROR("file_source gzip error: " + error);
-          return false;
-        }
-        break;
-      }
-      case FileSourceConfig::COMPRESSION_UNSPECIFIED:
-      case FileSourceConfig::COMPRESSION_AUTO:
-      default:
-        FP_LOG_ERROR("file_source invalid resolved compression");
-        return false;
+    } else if (!file_source_internal::ReadFileRaw(config_.path(), max_bytes_, data, error)) {
+      throw std::runtime_error("file_source failed to read file: " + error + ": " + config_.path());
     }
 
     auto buffer = AllocatePayloadBuffer(data.size());
-    if (!buffer) {
-      FP_LOG_ERROR("file_source failed to allocate payload");
-      return false;
-    }
-
     if (!data.empty()) {
       std::memcpy(buffer.get(), data.data(), data.size());
     }
@@ -243,6 +225,9 @@ class FileSource final : public ISourceStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

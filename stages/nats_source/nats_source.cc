@@ -2,6 +2,7 @@
 #include <nats/nats.h>
 
 #include <cstring>
+#include <stdexcept>
 #include <string>
 
 #include "flowpipe/configurable_stage.h"
@@ -77,49 +78,47 @@ class NatsSource final : public ISourceStage, public ConfigurableStage {
   // ISourceStage
   // ------------------------------------------------------------
   bool produce(StageContext& ctx, Payload& payload) override {
-    if (ctx.stop.stop_requested()) {
-      FP_LOG_DEBUG("nats_source stop requested, skipping produce");
-      return false;
-    }
-
     if (!subscription_) {
-      FP_LOG_ERROR("nats_source subscription not initialized");
-      return false;
+      throw std::runtime_error("nats_source subscription not initialized");
     }
 
-    natsMsg* msg = nullptr;
-    natsStatus status = natsSubscription_NextMsg(&msg, subscription_, poll_timeout_ms_);
-    if (status == NATS_TIMEOUT) {
-      return false;
-    }
+    // A poll timeout (or a reconnect in progress, which looks the same) is
+    // not end-of-stream: keep waiting until a message or a stop request.
+    while (!ctx.stop.stop_requested()) {
+      natsMsg* msg = nullptr;
+      natsStatus status = natsSubscription_NextMsg(&msg, subscription_, poll_timeout_ms_);
+      if (status == NATS_TIMEOUT) {
+        continue;
+      }
 
-    if (status != NATS_OK || !msg) {
-      FP_LOG_ERROR("nats_source receive failed: " + StatusToString(status));
-      return false;
-    }
+      if (status == NATS_SLOW_CONSUMER) {
+        // Messages were dropped by the client library; the subscription is
+        // still live.
+        FP_LOG_WARN("nats_source slow consumer, messages dropped");
+        continue;
+      }
 
-    const char* data = natsMsg_GetData(msg);
-    int data_len = natsMsg_GetDataLength(msg);
-    if (data_len < 0) {
+      if (status != NATS_OK) {
+        // Connection closed (reconnect attempts exhausted) or subscription
+        // invalidated: nothing more will ever arrive.
+        throw std::runtime_error("nats_source receive failed: " + StatusToString(status));
+      }
+
+      const char* data = natsMsg_GetData(msg);
+      const int data_len = natsMsg_GetDataLength(msg);
+      auto buffer = AllocatePayloadBuffer(static_cast<size_t>(data_len));
+      if (data_len > 0) {
+        std::memcpy(buffer.get(), data, static_cast<size_t>(data_len));
+      }
+
+      payload = Payload(std::move(buffer), static_cast<size_t>(data_len));
+
       natsMsg_Destroy(msg);
-      FP_LOG_ERROR("nats_source invalid message length");
-      return false;
+      return true;
     }
 
-    auto buffer = AllocatePayloadBuffer(static_cast<size_t>(data_len));
-    if (!buffer) {
-      natsMsg_Destroy(msg);
-      FP_LOG_ERROR("nats_source failed to allocate payload");
-      return false;
-    }
-
-    if (data_len > 0 && data) {
-      std::memcpy(buffer.get(), data, static_cast<size_t>(data_len));
-    }
-
-    payload = Payload(std::move(buffer), static_cast<size_t>(data_len));
-    natsMsg_Destroy(msg);
-    return true;
+    FP_LOG_DEBUG("nats_source stop requested");
+    return false;
   }
 
  private:
@@ -140,6 +139,13 @@ class NatsSource final : public ISourceStage, public ConfigurableStage {
                                                  queue_group.c_str());
     } else {
       status = natsConnection_SubscribeSync(&subscription, connection, subject.c_str());
+    }
+
+    // Round-trip to the server so the subscription is registered before
+    // configure() returns: otherwise messages published right after start-up
+    // are silently missed.
+    if (status == NATS_OK) {
+      status = natsConnection_FlushTimeout(connection, 5000);
     }
 
     if (status != NATS_OK) {
@@ -173,6 +179,9 @@ class NatsSource final : public ISourceStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

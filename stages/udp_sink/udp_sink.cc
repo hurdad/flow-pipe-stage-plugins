@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 
 #include "flowpipe/configurable_stage.h"
@@ -160,20 +161,21 @@ class UdpSink final : public ISinkStage, public ConfigurableStage {
     }
 
     if (socket_fd_ < 0) {
-      FP_LOG_ERROR("udp_sink socket not configured");
-      return;
+      throw std::runtime_error("udp_sink socket not configured");
     }
 
     ssize_t sent = sendto(socket_fd_, payload.data(), payload.size, 0,
                           reinterpret_cast<const sockaddr*>(&destination_), destination_len_);
     if (sent < 0) {
-      FP_LOG_ERROR(std::string("udp_sink sendto failed: ") + strerror(errno));
-      return;
-    }
-
-    if (static_cast<size_t>(sent) != payload.size) {
-      FP_LOG_ERROR("udp_sink truncated send");
-      return;
+      // Datagram delivery is best effort: a full buffer or no listener (yet)
+      // drops this datagram. Anything else (EMSGSIZE, a bad socket) would
+      // fail every payload the same way, so it fails the flow.
+      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS || errno == ECONNREFUSED ||
+          errno == ENOENT || errno == EINTR) {
+        FP_LOG_WARN(std::string("udp_sink dropped datagram: ") + strerror(errno));
+        return;
+      }
+      throw std::runtime_error(std::string("udp_sink sendto failed: ") + strerror(errno));
     }
 
     FP_LOG_DEBUG("udp_sink sent payload");
@@ -189,6 +191,9 @@ class UdpSink final : public ISinkStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

@@ -101,10 +101,18 @@ class OpenCVResizeLetterbox final : public ITransformStage, public ConfigurableS
       return false;
     }
 
+    // Validate the encoder up front: cv::imencode throws for an extension it
+    // has no writer for, which would fail the flow on the first payload.
+    std::string output_format = NormalizeOutputFormat(cfg.output_format());
+    if (!cv::haveImageWriter(output_format)) {
+      FP_LOG_ERROR("opencv_resize_letterbox_transform unsupported output_format: " + output_format);
+      return false;
+    }
+
     pad_color_ = BuildPadColor({cfg.pad_color().begin(), cfg.pad_color().end()});
     interpolation_ = ParseInterpolation(cfg.interpolation());
     resize_mode_ = cfg.resize_mode();
-    output_format_ = NormalizeOutputFormat(cfg.output_format());
+    output_format_ = std::move(output_format);
     output_params_.assign(cfg.output_params().begin(), cfg.output_params().end());
     config_ = std::move(cfg);
 
@@ -179,6 +187,9 @@ class OpenCVResizeLetterbox final : public ITransformStage, public ConfigurableS
   std::string output_format_{".jpg"};
   std::vector<int> output_params_{};
 };
+
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
 
 extern "C" {
 

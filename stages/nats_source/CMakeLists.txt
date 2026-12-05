@@ -3,13 +3,6 @@ cmake_minimum_required(VERSION 3.20)
 project(stage_nats_source LANGUAGES CXX)
 
 # ------------------------------------------------------------
-# Locate installed Flow-Pipe runtime
-# ------------------------------------------------------------
-# This assumes the runtime was installed to /opt/flow-pipe
-# (as done by your Docker images)
-list(APPEND CMAKE_PREFIX_PATH "/opt/flow-pipe")
-
-# ------------------------------------------------------------
 # Dependencies
 # ------------------------------------------------------------
 find_package(flowpipe REQUIRED)
@@ -49,12 +42,6 @@ target_compile_features(stage_nats_source_proto
 # ------------------------------------------------------------
 add_library(stage_nats_source SHARED
         nats_source.cc
-)
-
-# Flow-Pipe public headers
-target_include_directories(stage_nats_source
-        PRIVATE
-        /opt/flow-pipe/include
 )
 
 # ------------------------------------------------------------
@@ -98,12 +85,12 @@ set_target_properties(stage_nats_source PROPERTIES
         VISIBILITY_INLINES_HIDDEN YES
 
         # Ensure runtime .so is found relative to plugins dir
-        INSTALL_RPATH "$ORIGIN/../lib"
+        INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
 )
 
 # ------------------------------------------------------------
 # Install
 # ------------------------------------------------------------
 install(TARGETS stage_nats_source
-        LIBRARY DESTINATION /opt/flow-pipe/plugins
+        LIBRARY DESTINATION ${FLOWPIPE_PLUGIN_INSTALL_DIR}
 )

@@ -3,11 +3,6 @@ cmake_minimum_required(VERSION 3.20)
 project(stage_opencv_dnn_inference_transform LANGUAGES CXX)
 
 # ------------------------------------------------------------
-# Locate installed Flow-Pipe runtime
-# ------------------------------------------------------------
-list(APPEND CMAKE_PREFIX_PATH "/opt/flow-pipe")
-
-# ------------------------------------------------------------
 # Dependencies
 # ------------------------------------------------------------
 find_package(flowpipe REQUIRED)
@@ -48,12 +43,6 @@ add_library(stage_opencv_dnn_inference_transform SHARED
         opencv_dnn_inference_transform.cc
 )
 
-# Flow-Pipe public headers
-target_include_directories(stage_opencv_dnn_inference_transform
-        PRIVATE
-        /opt/flow-pipe/include
-)
-
 # ------------------------------------------------------------
 # Link against runtime shared library
 # ------------------------------------------------------------
@@ -90,12 +79,12 @@ set_target_properties(stage_opencv_dnn_inference_transform PROPERTIES
         VISIBILITY_INLINES_HIDDEN YES
 
         # Ensure runtime .so is found relative to plugins dir
-        INSTALL_RPATH "$ORIGIN/../lib"
+        INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
 )
 
 # ------------------------------------------------------------
 # Install
 # ------------------------------------------------------------
 install(TARGETS stage_opencv_dnn_inference_transform
-        LIBRARY DESTINATION /opt/flow-pipe/plugins
+        LIBRARY DESTINATION ${FLOWPIPE_PLUGIN_INSTALL_DIR}
 )

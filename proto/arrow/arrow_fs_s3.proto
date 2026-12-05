@@ -10,7 +10,7 @@ package flowpipe.v1.arrow.fs.s3;
 message S3ProxyOptions {
   string scheme = 1;
   string host = 2;
-  int32 port = 3;          // Defaults to -1 if unset
+  optional int32 port = 3; // Unset: Arrow's default of -1 (the scheme's port)
   string username = 4;
   string password = 5;
 
@@ -48,12 +48,18 @@ enum S3CredentialsKind {
 // ----------------------------------------------------------------------
 
 /// Options for the S3FileSystem implementation.
+///
+/// Fields marked `optional` are the ones whose Arrow default is not the proto3
+/// zero value. Left unset they keep Arrow's default (shown on each); only a
+/// field the configuration actually sets overrides it. Before they were
+/// optional, an omitted tls_verify_certificates turned certificate checking
+/// off, an omitted scheme was empty, and both timeouts were zero.
 message S3Options {
   /// Smart defaults for option values
   ///
   /// Possible values explained in AWS docs:
   /// https://docs.aws.amazon.com/sdkref/latest/guide/feature-smart-config-defaults.html
-  string smart_defaults = 1;
+  optional string smart_defaults = 1; // Arrow default: "standard"
 
   /// AWS region to connect to.
   ///
@@ -63,18 +69,18 @@ message S3Options {
   /// Socket connection timeout, in seconds
   ///
   /// If negative, AWS SDK default is used (typically 1 second).
-  double connect_timeout = 3;
+  optional double connect_timeout = 3; // Arrow default: -1
 
   /// Socket read timeout on Windows and macOS, in seconds
   ///
   /// If negative, AWS SDK default is used (typically 3 seconds).
-  double request_timeout = 4;
+  optional double request_timeout = 4; // Arrow default: -1
 
   /// Override region with a connect string such as "localhost:9000"
   string endpoint_override = 5;
 
   /// S3 connection transport scheme (default "https")
-  string scheme = 6;
+  optional string scheme = 6; // Arrow default: "https"
 
   /// ARN of role to assume
   string role_arn = 7;
@@ -86,13 +92,16 @@ message S3Options {
   string external_id = 9;
 
   /// Frequency (in seconds) to refresh assumed-role credentials
-  int32 load_frequency = 10;
+  optional int32 load_frequency = 10; // Arrow default: 900
 
   /// Proxy configuration
   S3ProxyOptions proxy_options = 11;
 
   /// Type of credentials being used
-  S3CredentialsKind credentials_kind = 12;
+  ///
+  /// Unset: the default AWS provider chain (environment, profile, instance
+  /// metadata), as in Arrow. Anonymous access must be asked for explicitly.
+  optional S3CredentialsKind credentials_kind = 12;
 
   /// Whether to use virtual addressing of buckets
   ///
@@ -101,7 +110,7 @@ message S3Options {
   bool force_virtual_addressing = 13;
 
   /// Whether OutputStream writes are issued in the background
-  bool background_writes = 14;
+  optional bool background_writes = 14; // Arrow default: true
 
   /// Whether to allow creation of buckets
   bool allow_bucket_creation = 15;
@@ -134,5 +143,18 @@ message S3Options {
   /// Whether to verify the S3 endpoint's TLS certificate
   ///
   /// Applies when scheme is "https".
-  bool tls_verify_certificates = 24;
+  optional bool tls_verify_certificates = 24; // Arrow default: true
+
+  /// Access key pair for S3_CREDENTIALS_KIND_EXPLICIT, which requires both.
+  /// Prefer S3_CREDENTIALS_KIND_DEFAULT with the standard AWS environment
+  /// variables or a profile where possible: these sit in the configuration
+  /// file, which must then be protected like any other secret.
+  string access_key = 25;
+  string secret_key = 26;
+  /// Optional session token for temporary (STS) credentials.
+  string session_token = 27;
+
+  /// Maximum attempts for a failed request, using the AWS standard retry
+  /// strategy. Unset: the AWS SDK default strategy.
+  optional int64 retry_max_attempts = 28;
 }

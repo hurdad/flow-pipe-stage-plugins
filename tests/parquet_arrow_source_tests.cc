@@ -5,19 +5,24 @@
 #include <arrow/filesystem/api.h>
 #include <parquet/arrow/writer.h>
 
+#include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <unordered_map>
 
 #include "arrow_stage_test_support.h"
 
 #define flowpipe_create_stage flowpipe_create_stage_parquet_arrow_source
 #define flowpipe_destroy_stage flowpipe_destroy_stage_parquet_arrow_source
+#define flowpipe_stage_abi_version flowpipe_stage_abi_version_parquet_arrow_source
 #include "stages/parquet_arrow_source/parquet_arrow_source.cc"
 #undef flowpipe_create_stage
 #undef flowpipe_destroy_stage
+#undef flowpipe_stage_abi_version
 
 using flowpipe_stage_tests::BuildPathConfig;
 using flowpipe_stage_tests::BuildSampleTable;
+using flowpipe_stage_tests::ConfigFromJson;
 using flowpipe_stage_tests::EnsureArrowComputeInitialized;
 using flowpipe_stage_tests::MakeTempPath;
 using flowpipe_stage_tests::ReadTableFromPayload;
@@ -124,4 +129,95 @@ TEST(ParquetArrowSourceTest, ReadsHivePartitionedParquetDataset) {
 
   auto table = ReadTableFromPayload(payload);
   EXPECT_TRUE(SortTable(table)->Equals(*SortTable(expected)));
+}
+
+namespace {
+void WriteParquetFile(const std::filesystem::path& path,
+                      const std::shared_ptr<arrow::Table>& table) {
+  auto output = arrow::io::FileOutputStream::Open(path.string());
+  ASSERT_TRUE(output.ok()) << output.status().ToString();
+  ASSERT_TRUE(
+      parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *output, table->num_rows())
+          .ok());
+  ASSERT_TRUE((*output)->Close().ok());
+}
+}  // namespace
+
+TEST(ParquetArrowSourceTest, EmitsRecordBatchesOfTheConfiguredSize) {
+  auto path = MakeTempPath("batches.parquet");
+  WriteParquetFile(path, BuildSampleTable());
+  ParquetArrowSource stage;
+  EXPECT_EQ(stage.name(), "parquet_arrow_source");
+  ASSERT_TRUE(stage.configure(
+      ConfigFromJson(R"({"output_type": "OUTPUT_TYPE_RECORD_BATCH", "batch_size": 1})", path)));
+  flowpipe::StageContext ctx;
+  flowpipe::Payload payload;
+  int batches = 0;
+  while (stage.produce(ctx, payload)) {
+    EXPECT_EQ(ReadTableFromPayload(payload)->num_rows(), 1);
+    ++batches;
+  }
+  EXPECT_EQ(batches, 2);
+}
+
+TEST(ParquetArrowSourceTest, DirectoryWithOneFileSkipsOtherEntries) {
+  auto dir = MakeTempPath("single_dir");
+  std::filesystem::create_directories(dir / "nested");
+  WriteParquetFile(dir / "nested" / "only.parquet", BuildSampleTable());
+  std::ofstream(dir / "README.txt") << "not parquet";
+
+  ParquetArrowSource stage;
+  ASSERT_TRUE(stage.configure(BuildPathConfig(dir)));
+  flowpipe::StageContext ctx;
+  flowpipe::Payload payload;
+  ASSERT_TRUE(stage.produce(ctx, payload));
+  EXPECT_TRUE(ReadTableFromPayload(payload)->Equals(*BuildSampleTable()));
+  EXPECT_FALSE(stage.produce(ctx, payload)) << "the table is emitted once";
+}
+
+TEST(ParquetArrowSourceTest, ConfigureFailures) {
+  ParquetArrowSource stage;
+  EXPECT_FALSE(stage.configure(ConfigFromJson("{}"))) << "path is required";
+  EXPECT_FALSE(stage.configure(ConfigFromJson(R"({"path": "x.parquet", "no_such_field": 1})")));
+  EXPECT_FALSE(stage.configure(
+      ConfigFromJson(R"({"path": "not-a-uri", "common": {"filesystem": "FILE_SYSTEM_S3"}})")))
+      << "unresolvable filesystem";
+  EXPECT_FALSE(stage.configure(BuildPathConfig(MakeTempPath("missing.parquet"))))
+      << "neither file nor directory";
+
+  auto empty_dir = MakeTempPath("empty_dir");
+  std::filesystem::create_directories(empty_dir);
+  EXPECT_FALSE(stage.configure(BuildPathConfig(empty_dir))) << "no parquet files in directory";
+
+  auto corrupt = MakeTempPath("corrupt.parquet");
+  std::ofstream(corrupt) << "PAR1 but not really";
+  EXPECT_FALSE(stage.configure(BuildPathConfig(corrupt))) << "not a parquet file";
+
+  auto corrupt_dir = MakeTempPath("corrupt_dir");
+  std::filesystem::create_directories(corrupt_dir);
+  std::ofstream(corrupt_dir / "bad.parquet") << "not parquet";
+  EXPECT_FALSE(stage.configure(BuildPathConfig(corrupt_dir))) << "a corrupt file in the directory";
+}
+
+TEST(ParquetArrowSourceTest, ProduceWithoutTableOrAfterStop) {
+  flowpipe::StageContext ctx;
+  flowpipe::Payload payload;
+  ParquetArrowSource unconfigured;
+  EXPECT_FALSE(unconfigured.produce(ctx, payload));
+
+  auto path = MakeTempPath("stop.parquet");
+  WriteParquetFile(path, BuildSampleTable());
+  ParquetArrowSource stage;
+  ASSERT_TRUE(stage.configure(BuildPathConfig(path)));
+  std::atomic<bool> stop_flag{true};  // a default StopToken has no flag to set
+  flowpipe::StageContext stopped;
+  stopped.stop = flowpipe::StopToken(&stop_flag);
+  EXPECT_FALSE(stage.produce(stopped, payload));
+}
+
+TEST(ParquetArrowSourceTest, PluginEntryPointsCreateAndDestroy) {
+  flowpipe::IStage* stage = flowpipe_create_stage_parquet_arrow_source();
+  ASSERT_NE(stage, nullptr);
+  EXPECT_EQ(stage->name(), "parquet_arrow_source");
+  flowpipe_destroy_stage_parquet_arrow_source(stage);
 }

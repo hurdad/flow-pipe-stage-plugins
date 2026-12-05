@@ -1,6 +1,7 @@
 #include <google/protobuf/struct.pb.h>
 #include <nats/nats.h>
 
+#include <stdexcept>
 #include <string>
 
 #include "flowpipe/configurable_stage.h"
@@ -84,21 +85,21 @@ class NatsJetStreamSink final : public ISinkStage, public ConfigurableStage {
     }
 
     if (!jetstream_) {
-      FP_LOG_ERROR("nats_jetstream_sink connection not initialized");
-      return;
+      throw std::runtime_error("nats_jetstream_sink connection not initialized");
     }
 
+    // No ack means the stream did not store the message: throw rather than
+    // drop it.
     jsPubAck* ack = nullptr;
     jsErrCode err_code = static_cast<jsErrCode>(0);
     natsStatus status = js_Publish(&ack, jetstream_, subject_.c_str(), payload.data(), payload.size,
                                    nullptr, &err_code);
-    if (status != NATS_OK) {
-      FP_LOG_ERROR("nats_jetstream_sink publish failed: " + StatusToString(status) +
-                   " (err_code=" + std::to_string(err_code) + ")");
-    }
-
-    if (ack) {
+    if (ack != nullptr) {
       jsPubAck_Destroy(ack);
+    }
+    if (status != NATS_OK) {
+      throw std::runtime_error("nats_jetstream_sink publish failed: " + StatusToString(status) +
+                               " (err_code=" + std::to_string(err_code) + ")");
     }
   }
 
@@ -146,6 +147,9 @@ class NatsJetStreamSink final : public ISinkStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

@@ -29,4 +29,7 @@ message HttpSinkConfig {
 
   // Additional HTTP headers to include in the request.
   repeated Header headers = 5;
+
+  // Connection timeout in milliseconds (default: timeout_ms).
+  uint32 connect_timeout_ms = 6;
 }

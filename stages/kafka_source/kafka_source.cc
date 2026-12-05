@@ -3,7 +3,10 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "flowpipe/configurable_stage.h"
 #include "flowpipe/observability/logging.h"
@@ -65,93 +68,70 @@ class KafkaSource final : public ISourceStage, public ConfigurableStage {
   // ISourceStage
   // ------------------------------------------------------------
   bool produce(StageContext& ctx, Payload& payload) override {
-    if (ctx.stop.stop_requested()) {
-      FP_LOG_DEBUG("kafka_source stop requested, exiting");
-      return false;
-    }
-
     if (!consumer_) {
-      FP_LOG_ERROR("kafka_source consumer not initialized");
-      return false;
+      throw std::runtime_error("kafka_source consumer not initialized");
     }
 
     const int timeout_ms = config_.poll_timeout_ms() > 0 ? config_.poll_timeout_ms() : 1000;
 
-    rd_kafka_message_t* message = rd_kafka_consumer_poll(consumer_, timeout_ms);
-    if (!message) {
-      return false;
-    }
+    // An idle poll or a transient broker error is not end-of-stream: keep
+    // polling until a message arrives or a stop is requested.
+    while (!ctx.stop.stop_requested()) {
+      rd_kafka_message_t* message = rd_kafka_consumer_poll(consumer_, timeout_ms);
+      if (!message) {
+        continue;
+      }
 
-    if (message->err) {
-      if (message->err != RD_KAFKA_RESP_ERR__PARTITION_EOF) {
-        FP_LOG_ERROR("kafka_source consume error: " +
-                     std::string(rd_kafka_message_errstr(message)));
+      if (message->err) {
+        const rd_kafka_resp_err_t err = message->err;
+        const std::string reason = rd_kafka_message_errstr(message);
+        rd_kafka_message_destroy(message);
+        if (err == RD_KAFKA_RESP_ERR__FATAL) {
+          char fatal[512] = {0};
+          rd_kafka_fatal_error(consumer_, fatal, sizeof(fatal));
+          throw std::runtime_error("kafka_source fatal error: " + std::string(fatal));
+        }
+        if (err != RD_KAFKA_RESP_ERR__PARTITION_EOF) {
+          FP_LOG_WARN("kafka_source consume error: " + reason);
+        }
+        continue;
+      }
+
+      if (message->payload && message->len > 0) {
+        auto buffer = AllocatePayloadBuffer(message->len);
+        std::memcpy(buffer.get(), message->payload, message->len);
+        payload = Payload(std::move(buffer), message->len);
       }
       rd_kafka_message_destroy(message);
-      return false;
+      return true;
     }
 
-    if (message->payload && message->len > 0) {
-      // ----------------------------------------------------------
-      // Allocate payload buffer with shared ownership
-      // ----------------------------------------------------------
-      auto buffer = AllocatePayloadBuffer(message->len);
-      if (!buffer) {
-        FP_LOG_ERROR("noop_source failed to allocate payload");
-        return false;
-      }
-
-      std::memcpy(buffer.get(), message->payload, message->len);
-      payload = Payload(std::move(buffer), message->len);
-    }
-    rd_kafka_message_destroy(message);
-    return true;
+    FP_LOG_DEBUG("kafka_source stop requested, exiting");
+    return false;
   }
 
  private:
   bool InitializeConsumer() {
     ShutdownConsumer();
 
+    // Explicit fields first, then consumer_config, which may override them.
+    std::vector<std::pair<std::string, std::string>> settings = {
+        {"bootstrap.servers", config_.brokers()}, {"group.id", config_.group_id()}};
+    if (!config_.client_id().empty()) {
+      settings.emplace_back("client.id", config_.client_id());
+    }
+    if (!config_.auto_offset_reset().empty()) {
+      settings.emplace_back("auto.offset.reset", config_.auto_offset_reset());
+    }
+    settings.insert(settings.end(), config_.consumer_config().begin(),
+                    config_.consumer_config().end());
+
     char errstr[512] = {0};
     rd_kafka_conf_t* conf = rd_kafka_conf_new();
-
-    if (rd_kafka_conf_set(conf, "bootstrap.servers", config_.brokers().c_str(), errstr,
-                          sizeof(errstr)) != RD_KAFKA_CONF_OK) {
-      FP_LOG_ERROR("kafka_source invalid brokers config: " + std::string(errstr));
-      rd_kafka_conf_destroy(conf);
-      return false;
-    }
-
-    if (rd_kafka_conf_set(conf, "group.id", config_.group_id().c_str(), errstr, sizeof(errstr)) !=
-        RD_KAFKA_CONF_OK) {
-      FP_LOG_ERROR("kafka_source invalid group.id config: " + std::string(errstr));
-      rd_kafka_conf_destroy(conf);
-      return false;
-    }
-
-    if (!config_.client_id().empty()) {
-      if (rd_kafka_conf_set(conf, "client.id", config_.client_id().c_str(), errstr,
-                            sizeof(errstr)) != RD_KAFKA_CONF_OK) {
-        FP_LOG_ERROR("kafka_source invalid client.id config: " + std::string(errstr));
-        rd_kafka_conf_destroy(conf);
-        return false;
-      }
-    }
-
-    if (!config_.auto_offset_reset().empty()) {
-      if (rd_kafka_conf_set(conf, "auto.offset.reset", config_.auto_offset_reset().c_str(), errstr,
-                            sizeof(errstr)) != RD_KAFKA_CONF_OK) {
-        FP_LOG_ERROR("kafka_source invalid auto.offset.reset config: " + std::string(errstr));
-        rd_kafka_conf_destroy(conf);
-        return false;
-      }
-    }
-
-    for (const auto& entry : config_.consumer_config()) {
-      if (rd_kafka_conf_set(conf, entry.first.c_str(), entry.second.c_str(), errstr,
-                            sizeof(errstr)) != RD_KAFKA_CONF_OK) {
-        FP_LOG_ERROR("kafka_source invalid consumer config " + entry.first + ": " +
-                     std::string(errstr));
+    for (const auto& [key, value] : settings) {
+      if (rd_kafka_conf_set(conf, key.c_str(), value.c_str(), errstr, sizeof(errstr)) !=
+          RD_KAFKA_CONF_OK) {
+        FP_LOG_ERROR("kafka_source invalid config " + key + ": " + std::string(errstr));
         rd_kafka_conf_destroy(conf);
         return false;
       }
@@ -207,6 +187,9 @@ class KafkaSource final : public ISourceStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

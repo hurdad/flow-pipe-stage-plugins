@@ -65,6 +65,9 @@ message AzureCredentials {
 ///
 /// Functions are provided for explicit configuration of credentials
 /// if that is preferred.
+///
+/// Fields marked `optional` keep Arrow's default when unset; an empty
+/// authority or scheme would otherwise replace it and build unusable URLs.
 message AzureOptions {
   /// The name of the Azure Storage Account being accessed.
   ///
@@ -78,7 +81,7 @@ message AzureOptions {
   /// appended to the URL path.
   ///
   /// Default: ".blob.core.windows.net"
-  string blob_storage_authority = 2;
+  optional string blob_storage_authority = 2;
 
   /// hostname[:port] of the Azure Data Lake Storage Gen 2 Service.
   ///
@@ -87,17 +90,17 @@ message AzureOptions {
   /// appended to the URL path.
   ///
   /// Default: ".dfs.core.windows.net"
-  string dfs_storage_authority = 3;
+  optional string dfs_storage_authority = 3;
 
   /// Azure Blob Storage connection scheme.
   ///
   /// Default: "https"
-  string blob_storage_scheme = 4;
+  optional string blob_storage_scheme = 4;
 
   /// Azure Data Lake Storage Gen 2 connection scheme.
   ///
   /// Default: "https"
-  string dfs_storage_scheme = 5;
+  optional string dfs_storage_scheme = 5;
 
   /// Credential configuration
   AzureCredentials credentials = 6;
@@ -108,5 +111,6 @@ message AzureOptions {
   map<string, string> default_metadata = 7;
 
   /// Whether OutputStream writes are issued in the background.
-  bool background_writes = 8;
+  /// Default: true
+  optional bool background_writes = 8;
 }

@@ -1,4 +1,5 @@
 #include <arrow/buffer.h>
+#include <arrow/compute/initialize.h>
 #include <arrow/dataset/dataset.h>
 #include <arrow/dataset/file_base.h>
 #include <arrow/dataset/file_parquet.h>
@@ -338,6 +339,13 @@ arrow::Status WriteHivePartitionedDataset(
     const ParquetArrowSinkConfig& config, const std::shared_ptr<arrow::fs::FileSystem>& filesystem,
     const std::string& base_dir, const std::shared_ptr<arrow::Table>& table,
     const std::shared_ptr<parquet::WriterProperties>& properties) {
+  // The dataset writer calls compute functions (make_struct, ...), whose
+  // kernels Arrow 21+ registers only in arrow::compute::Initialize(). Nothing
+  // else in a flow_runtime process does that, so hive writes failed with "No
+  // function registered with name: make_struct".
+  static const arrow::Status compute_initialized = arrow::compute::Initialize();
+  ARROW_RETURN_NOT_OK(compute_initialized);
+
   const auto& write_opts = config.write_opts();
   ARROW_ASSIGN_OR_RAISE(auto partitioning,
                         BuildHivePartitioning(table->schema(), write_opts.partition_columns()));
@@ -492,6 +500,9 @@ class ParquetArrowSink final : public ISinkStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Plugin ABI version; the runtime refuses plugins without it.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

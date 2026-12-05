@@ -3,49 +3,40 @@ syntax = "proto3";
 package flowpipe.v1.arrow.fs.hdfs;
 
 // ----------------------------------------------------------------------
-// HDFS connection configuration
-// ----------------------------------------------------------------------
-
-/// HDFS connection configuration.
-///
-/// Contains host, port, authentication information,
-/// and additional Hadoop configuration options.
-message HdfsConnectionConfig {
-  /// HDFS namenode host
-  string host = 1;
-
-  /// HDFS namenode port
-  int32 port = 2;
-
-  /// HDFS user name
-  string user = 3;
-
-  /// Kerberos ticket or principal reference
-  string kerb_ticket = 4;
-
-  /// Additional Hadoop configuration entries
-  ///
-  /// These map directly to Hadoop configuration keys.
-  map<string, string> extra_conf = 5;
-}
-
-// ----------------------------------------------------------------------
 // HDFS filesystem options
 // ----------------------------------------------------------------------
 
-/// Options for the HDFS filesystem implementation.
+/// Options for the HDFS filesystem implementation (arrow::fs::HdfsOptions).
+///
+/// Mirrors Arrow 23+, where HdfsConnectionConfig was folded into HdfsOptions
+/// and the connection settings became private, set through Configure*(). The
+/// old nested connection_config message is gone with it; it could never have
+/// worked against a current Arrow (the code using it did not compile).
 message HdfsOptions {
-  /// HDFS connection configuration
-  HdfsConnectionConfig connection_config = 1;
+  reserved 1;
+  reserved "connection_config";
 
-  /// Buffer size used by HDFS OpenWritable interface
+  /// HDFS namenode host
+  string host = 5;
+
+  /// HDFS namenode port. 0 lets libhdfs use the configured default.
+  int32 port = 6;
+
+  /// HDFS user name. Empty: the process's user.
+  string user = 7;
+
+  /// Path to a Kerberos ticket cache. Empty: no Kerberos.
+  string kerb_ticket = 8;
+
+  /// Additional Hadoop configuration entries, passed to libhdfs as-is.
+  map<string, string> extra_conf = 9;
+
+  /// Buffer size used by HDFS OpenWritable. 0: the libhdfs default.
   int32 buffer_size = 2;
 
-  /// Replication factor
-  ///
-  /// Default in Arrow: 3
-  int32 replication = 3;
+  /// Replication factor, 1-32767. Unset: Arrow's default of 3.
+  optional int32 replication = 3;
 
-  /// Default HDFS block size
+  /// Default HDFS block size. 0: the cluster default.
   int64 default_block_size = 4;
 }

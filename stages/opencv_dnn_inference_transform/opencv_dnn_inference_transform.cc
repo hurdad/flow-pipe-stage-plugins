@@ -246,6 +246,9 @@ class OpenCVDnnInference final : public ITransformStage, public ConfigurableStag
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

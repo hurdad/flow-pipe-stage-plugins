@@ -22,6 +22,6 @@ message RedisPubSubSinkConfig {
   // Optional database index
   uint32 database = 6;
 
-  // Command timeout (ms)
+  // Command timeout in ms (default: 5000)
   int32 command_timeout_ms = 7;
 }

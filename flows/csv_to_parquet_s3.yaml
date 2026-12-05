@@ -16,9 +16,21 @@ stages:
         filesystem: FILE_SYSTEM_S3
         compression: COMPRESSION_AUTO
         filesystem_options:
+          # Unset fields keep Arrow's defaults (scheme https, TLS
+          # verification on); see proto/arrow/README.md.
           s3:
             region: "us-east-1"
+            # Default AWS provider chain (env, profile, instance metadata).
             credentials_kind: S3_CREDENTIALS_KIND_DEFAULT
+            # Explicit keys instead (protect this file like any secret):
+            # credentials_kind: S3_CREDENTIALS_KIND_EXPLICIT
+            # access_key: "AKIA..."
+            # secret_key: "..."
+            # Local S3-compatible server such as SeaweedFS
+            # (tests/seaweedfs/compose.yml):
+            # endpoint_override: "seaweedfs:8333"
+            # scheme: "http"
+            # retry_max_attempts: 5
 
   - name: parquet_writer
     type: parquet_arrow_sink

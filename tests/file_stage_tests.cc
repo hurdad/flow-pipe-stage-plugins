@@ -13,15 +13,19 @@
 #include "flowpipe/stage.h"
 
 #define flowpipe_create_stage flowpipe_create_stage_file_source
+#define flowpipe_stage_abi_version flowpipe_stage_abi_version_file_source
 #define flowpipe_destroy_stage flowpipe_destroy_stage_file_source
 #include "stages/file_source/file_source.cc"
 #undef flowpipe_create_stage
+#undef flowpipe_stage_abi_version
 #undef flowpipe_destroy_stage
 
 #define flowpipe_create_stage flowpipe_create_stage_file_sink
+#define flowpipe_stage_abi_version flowpipe_stage_abi_version_file_sink
 #define flowpipe_destroy_stage flowpipe_destroy_stage_file_sink
 #include "stages/file_sink/file_sink.cc"
 #undef flowpipe_create_stage
+#undef flowpipe_stage_abi_version
 #undef flowpipe_destroy_stage
 
 using flowpipe_stage_tests::MakeTempPath;

@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 
 #include "flowpipe/configurable_stage.h"
@@ -184,19 +185,23 @@ class TcpSink final : public ISinkStage, public ConfigurableStage {
       return;
     }
 
+    // Not configured, or the peer went away on an earlier send: every later
+    // payload would be dropped, so fail the flow instead.
     if (socket_fd_ < 0) {
-      FP_LOG_ERROR("tcp_sink socket not configured");
-      return;
+      throw std::runtime_error("tcp_sink socket not connected");
     }
 
     size_t total_sent = 0;
     const auto* data = static_cast<const uint8_t*>(payload.data());
     while (total_sent < payload.size) {
       ssize_t sent = send(socket_fd_, data + total_sent, payload.size - total_sent, SendFlags());
+      if (sent < 0 && errno == EINTR) {
+        continue;
+      }
       if (sent <= 0) {
-        FP_LOG_ERROR(std::string("tcp_sink send failed: ") + strerror(errno));
+        const std::string reason = strerror(errno);
         CloseSocket(socket_fd_);
-        return;
+        throw std::runtime_error("tcp_sink send failed: " + reason);
       }
       total_sent += static_cast<size_t>(sent);
     }
@@ -212,6 +217,9 @@ class TcpSink final : public ISinkStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

@@ -2,6 +2,7 @@
 #include <zlib.h>
 
 #include <fstream>
+#include <stdexcept>
 #include <string>
 
 #include "file_sink.pb.h"
@@ -82,6 +83,7 @@ class FileSink final : public ISinkStage, public ConfigurableStage {
 
     config_ = std::move(cfg);
     compression_ = compression;
+    wrote_since_configure_ = false;
 
     FP_LOG_INFO("file_sink configured");
     return true;
@@ -101,54 +103,48 @@ class FileSink final : public ISinkStage, public ConfigurableStage {
       return;
     }
 
+    // append=false truncates once, on the first payload after configure();
+    // later payloads append, so a multi-payload stream keeps every payload
+    // instead of only the last one.
+    const bool append = config_.append() || wrote_since_configure_;
+
+    // A failed write loses the payload: throw so the runtime fails the flow.
     switch (compression_) {
       case FileSinkConfig::COMPRESSION_NONE: {
         std::ios_base::openmode mode = std::ios::binary;
-        mode |= config_.append() ? std::ios::app : std::ios::trunc;
+        mode |= append ? std::ios::app : std::ios::trunc;
         std::ofstream output(config_.path(), mode);
         if (!output.is_open()) {
-          FP_LOG_ERROR("file_sink failed to open file: " + config_.path());
-          return;
+          throw std::runtime_error("file_sink failed to open file: " + config_.path());
         }
 
         output.write(reinterpret_cast<const char*>(payload.data()),
                      static_cast<std::streamsize>(payload.size));
+        output.flush();
         if (!output.good()) {
-          FP_LOG_ERROR("file_sink failed to write file: " + config_.path());
-          return;
+          throw std::runtime_error("file_sink failed to write file: " + config_.path());
         }
         break;
       }
-      case FileSinkConfig::COMPRESSION_GZIP: {
-        std::string mode =
-            file_sink_internal::BuildGzipMode(config_.append(), config_.compression_level());
+      case FileSinkConfig::COMPRESSION_GZIP:
+      default: {
+        std::string mode = file_sink_internal::BuildGzipMode(append, config_.compression_level());
         gzFile file = gzopen(config_.path().c_str(), mode.c_str());
         if (!file) {
-          FP_LOG_ERROR("file_sink failed to open gzip file: " + config_.path());
-          return;
+          throw std::runtime_error("file_sink failed to open gzip file: " + config_.path());
         }
 
         int written = gzwrite(file, payload.data(), static_cast<unsigned int>(payload.size));
-        if (written == 0) {
-          int err = 0;
-          const char* error_message = gzerror(file, &err);
-          std::string message = error_message ? error_message : "unknown";
-          FP_LOG_ERROR("file_sink gzip write error: " + message);
-          gzclose(file);
-          return;
-        }
-
-        if (gzclose(file) != Z_OK) {
-          FP_LOG_ERROR("file_sink failed to close gzip file: " + config_.path());
-          return;
+        // gzclose flushes the deflate stream; check it even when gzwrite
+        // reported success, as that is where a full disk shows up.
+        const int close_result = gzclose(file);
+        if (written <= 0 || close_result != Z_OK) {
+          throw std::runtime_error("file_sink failed to write gzip file: " + config_.path());
         }
         break;
       }
-      case FileSinkConfig::COMPRESSION_UNSPECIFIED:
-      default:
-        FP_LOG_ERROR("file_sink invalid resolved compression");
-        return;
     }
+    wrote_since_configure_ = true;
 
     FP_LOG_DEBUG("file_sink wrote payload to file");
   }
@@ -156,11 +152,15 @@ class FileSink final : public ISinkStage, public ConfigurableStage {
  private:
   FileSinkConfig config_{};
   file_sink_internal::CompressionType compression_{FileSinkConfig::COMPRESSION_NONE};
+  bool wrote_since_configure_{false};
 };
 
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

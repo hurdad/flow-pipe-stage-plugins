@@ -1,0 +1,45 @@
+# SeaweedFS S3 server for the Arrow stages' S3 integration tests
+# (tests/arrow_s3_integration_tests.cc).
+#
+#   docker compose -f tests/seaweedfs/compose.yml up -d --wait
+#   export FLOWPIPE_TEST_S3_ENDPOINT=127.0.0.1:8333
+#   export FLOWPIPE_TEST_S3_ACCESS_KEY=flowpipe-test
+#   export FLOWPIPE_TEST_S3_SECRET_KEY=flowpipe-test-secret
+#   ctest --test-dir build -R arrow_s3_integration_tests --output-on-failure
+#   docker compose -f tests/seaweedfs/compose.yml down -v
+#
+# The tests create (and delete) their own bucket, so no init step is needed.
+#
+# SeaweedFS rather than MinIO: MinIO stopped publishing community images, and
+# both Docker Hub's minio/minio and quay.io/minio/* refuse anonymous pulls.
+# Same setup as payload-manager's docker/docker-compose.seaweedfs.yml.
+
+services:
+  seaweedfs:
+    # chrislusf/seaweedfs:4.55, pinned by its multi-arch index digest so a
+    # re-pushed tag cannot change what the tests run against.
+    image: chrislusf/seaweedfs@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
+    # All-in-one: master, volume, filer and the S3 gateway in one process.
+    # -s3.config turns on signature checking; without it SeaweedFS accepts any
+    # request, and the wrong-secret-key tests would pass for the wrong reason.
+    # -ip.bind=0.0.0.0: otherwise SeaweedFS binds the container address only
+    # and the localhost healthcheck is refused.
+    command: >
+      server -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+    environment:
+      # Without a signing key 4.x refuses the IAM config ("no signing key found
+      # for STS service") and the identities in s3.json are never loaded.
+      # Test-only value, like the credentials in s3.json.
+      WEED_JWT_FILER_SIGNING_KEY: flowpipe-test-signing-key-not-for-production
+    ports:
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - ./s3.json:/etc/seaweedfs/s3.json:ro
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8333/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s

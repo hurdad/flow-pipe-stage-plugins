@@ -10,4 +10,4 @@ See `json_arrow_source.proto` for full options. Key settings:
   `use_threads`, `block_size`, `newlines_in_values`, `unexpected_field_behavior`, and
   `explicit_schema`).
 - `explicit_schema` maps column names to Arrow types as defined in `arrow_schema.proto`.
-- `filesystem` and `compression`: storage and compression handling.
+- `common.filesystem`, `common.filesystem_options` and `common.compression`: storage and compression handling (see [`proto/arrow/README.md`](../../proto/arrow/README.md)).

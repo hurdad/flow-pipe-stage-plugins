@@ -1,8 +1,8 @@
-#include <fcntl.h>
 #include <google/protobuf/struct.pb.h>
 #include <netdb.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -37,18 +38,21 @@ void CloseSocket(int& fd) {
   }
 }
 
-void UnlinkUnixSocket(const std::string& path) {
-  if (!path.empty()) {
-    unlink(path.c_str());
+// Removes a stale unix socket at path. Refuses (returns false) when the path
+// exists and is not a socket, so a misconfigured path cannot delete a file.
+bool UnlinkUnixSocket(const std::string& path) {
+  if (path.empty()) {
+    return true;
   }
-}
-
-bool SetSocketNonBlocking(int fd) {
-  int flags = fcntl(fd, F_GETFL, 0);
-  if (flags < 0) {
+  struct stat st{};
+  if (lstat(path.c_str(), &st) != 0) {
+    return errno == ENOENT;
+  }
+  if (!S_ISSOCK(st.st_mode)) {
+    FP_LOG_ERROR("tcp_source refusing to unlink non-socket path: " + path);
     return false;
   }
-  return fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+  return unlink(path.c_str()) == 0 || errno == ENOENT;
 }
 
 bool BindUnixSocket(const std::string& path, int& out_fd) {
@@ -67,7 +71,10 @@ bool BindUnixSocket(const std::string& path, int& out_fd) {
   std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path.c_str());
   const auto addr_len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + path.size() + 1);
 
-  UnlinkUnixSocket(path);
+  if (!UnlinkUnixSocket(path)) {
+    CloseSocket(fd);
+    return false;
+  }
   if (bind(fd, reinterpret_cast<const sockaddr*>(&addr), addr_len) != 0) {
     CloseSocket(fd);
     return false;
@@ -222,98 +229,91 @@ class TcpSource final : public ISourceStage, public ConfigurableStage {
   // ISourceStage
   // ------------------------------------------------------------
   bool produce(StageContext& ctx, Payload& payload) override {
-    if (ctx.stop.stop_requested()) {
-      FP_LOG_DEBUG("tcp_source stop requested, skipping produce");
-      return false;
-    }
-
     if (listen_fd_ < 0) {
-      FP_LOG_ERROR("tcp_source socket not configured");
-      return false;
+      throw std::runtime_error("tcp_source socket not configured");
     }
 
-    pollfd poll_fds[2]{};
-    nfds_t poll_count = 0;
+    // Keep waiting through idle poll timeouts and client disconnects: only a
+    // stop request ends the stream.
+    std::vector<char> buffer;
+    while (!ctx.stop.stop_requested()) {
+      pollfd poll_fds[2]{};
+      nfds_t poll_count = 0;
 
-    poll_fds[poll_count].fd = listen_fd_;
-    poll_fds[poll_count].events = POLLIN;
-    poll_count++;
-
-    if (client_fd_ >= 0) {
-      poll_fds[poll_count].fd = client_fd_;
-      poll_fds[poll_count].events = POLLIN | POLLHUP | POLLERR;
+      poll_fds[poll_count].fd = listen_fd_;
+      poll_fds[poll_count].events = POLLIN;
       poll_count++;
-    }
 
-    int poll_result = poll(poll_fds, poll_count, poll_timeout_ms_);
-    if (poll_result < 0) {
-      FP_LOG_ERROR(std::string("tcp_source poll failed: ") + strerror(errno));
-      return false;
-    }
+      if (client_fd_ >= 0) {
+        poll_fds[poll_count].fd = client_fd_;
+        poll_fds[poll_count].events = POLLIN;
+        poll_count++;
+      }
 
-    if (poll_result == 0) {
-      return false;
-    }
+      int poll_result = poll(poll_fds, poll_count, poll_timeout_ms_);
+      if (poll_result < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        throw std::runtime_error(std::string("tcp_source poll failed: ") + strerror(errno));
+      }
 
-    if (poll_fds[0].revents & POLLIN) {
+      if (poll_result == 0) {
+        continue;
+      }
+
       if (client_fd_ < 0) {
-        int accepted_fd = accept(listen_fd_, nullptr, nullptr);
-        if (accepted_fd < 0) {
-          FP_LOG_ERROR(std::string("tcp_source accept failed: ") + strerror(errno));
-          return false;
+        if ((poll_fds[0].revents & POLLIN) != 0) {
+          AcceptClient();
         }
-        if (!SetSocketNonBlocking(accepted_fd)) {
-          FP_LOG_ERROR(std::string("tcp_source failed to set non-blocking client socket: ") +
-                       strerror(errno));
-          CloseSocket(accepted_fd);
-          return false;
-        }
-        client_fd_ = accepted_fd;
-      }
-    }
-
-    if (client_fd_ < 0) {
-      return false;
-    }
-
-    if (poll_count > 1) {
-      const short revents = poll_fds[1].revents;
-      if (revents & (POLLHUP | POLLERR)) {
-        CloseSocket(client_fd_);
-        return false;
+        continue;
       }
 
-      if ((revents & POLLIN) == 0) {
-        return false;
+      if ((poll_fds[1].revents & (POLLIN | POLLHUP | POLLERR)) == 0) {
+        continue;
       }
-    }
 
-    std::vector<char> buffer(max_payload_size_);
-    ssize_t received = recv(client_fd_, buffer.data(), buffer.size(), 0);
-    if (received <= 0) {
+      // Read before honouring POLLHUP: a client that writes and closes
+      // reports both, and its last bytes are still in the socket.
+      buffer.resize(max_payload_size_);
+      ssize_t received = recv(client_fd_, buffer.data(), buffer.size(), 0);
+      if (received > 0) {
+        auto payload_buffer = AllocatePayloadBuffer(static_cast<size_t>(received));
+        std::memcpy(payload_buffer.get(), buffer.data(), static_cast<size_t>(received));
+        payload = Payload(std::move(payload_buffer), static_cast<size_t>(received));
+        return true;
+      }
+
+      if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        continue;
+      }
+
       if (received < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
-          return false;
-        }
         FP_LOG_ERROR(std::string("tcp_source recv failed: ") + strerror(errno));
+      } else {
+        FP_LOG_DEBUG("tcp_source client disconnected");
       }
+      // The client went away; wait for the next one.
       CloseSocket(client_fd_);
-      return false;
     }
 
-    auto payload_buffer = AllocatePayloadBuffer(static_cast<size_t>(received));
-    if (!payload_buffer) {
-      FP_LOG_ERROR("tcp_source failed to allocate payload");
-      return false;
-    }
-
-    std::memcpy(payload_buffer.get(), buffer.data(), static_cast<size_t>(received));
-
-    payload = Payload(std::move(payload_buffer), static_cast<size_t>(received));
-    return true;
+    FP_LOG_DEBUG("tcp_source stop requested");
+    return false;
   }
 
  private:
+  void AcceptClient() {
+    // Non-blocking so a spurious wakeup cannot block recv().
+    int accepted_fd = accept4(listen_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (accepted_fd < 0) {
+      // The pending connection may already be gone (ECONNABORTED) or a signal
+      // interrupted us; neither is fatal for the listener.
+      FP_LOG_WARN(std::string("tcp_source accept failed: ") + strerror(errno));
+      return;
+    }
+    client_fd_ = accepted_fd;
+  }
+
   TcpSourceConfig config_{};
   int listen_fd_{-1};
   int client_fd_{-1};
@@ -325,6 +325,9 @@ class TcpSource final : public ISourceStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

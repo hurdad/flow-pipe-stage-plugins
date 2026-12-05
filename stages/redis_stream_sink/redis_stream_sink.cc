@@ -1,6 +1,7 @@
 #include <google/protobuf/struct.pb.h>
 #include <hiredis/hiredis.h>
 
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -17,6 +18,8 @@ using namespace flowpipe;
 using RedisStreamSinkConfig = flowpipe::v1::stages::redis::stream::sink::v1::RedisStreamSinkConfig;
 
 namespace {
+constexpr int kDefaultCommandTimeoutMs = 5000;
+
 redisReply* ExecuteXAdd(redisContext* context, const RedisStreamSinkConfig& config,
                         const Payload& payload) {
   std::vector<std::string> args;
@@ -111,21 +114,40 @@ class RedisStreamSink final : public ISinkStage, public ConfigurableStage {
       return;
     }
 
-    if (!context_) {
-      FP_LOG_ERROR("redis_stream_sink connection not initialized");
-      return;
+    if (config_.stream().empty()) {
+      throw std::runtime_error("redis_stream_sink not configured");
     }
 
-    redisReply* reply = ExecuteXAdd(context_, config_, payload);
+    // A null reply means the connection is gone (server restart, idle
+    // timeout, command timeout). Reconnect and retry once; if that fails
+    // too, or Redis answers with an error, the payload cannot be written:
+    // throw rather than drop it.
+    redisReply* reply = context_ ? Send(payload) : nullptr;
+    if (!reply) {
+      FP_LOG_WARN("redis_stream_sink connection lost, reconnecting" +
+                  std::string(context_ ? ": " + std::string(context_->errstr) : ""));
+      if (!InitializeConnection()) {
+        throw std::runtime_error("redis_stream_sink reconnect failed");
+      }
+      reply = Send(payload);
+      if (!reply) {
+        throw std::runtime_error("redis_stream_sink XADD failed: " + std::string(context_->errstr));
+      }
+    }
 
-    const bool ok = flowpipe::v1::stages::util::ValidateRedisReply(reply, name(), "XADD");
+    if (reply->type == REDIS_REPLY_ERROR) {
+      const std::string message(reply->str, reply->len);
+      freeReplyObject(reply);
+      throw std::runtime_error("redis_stream_sink XADD error: " + message);
+    }
     freeReplyObject(reply);
-    if (!ok) {
-      return;
-    }
   }
 
  private:
+  redisReply* Send(const Payload& payload) {
+    return ExecuteXAdd(context_, config_, payload);
+  }
+
   bool InitializeConnection() {
     ShutdownConnection();
 
@@ -141,9 +163,10 @@ class RedisStreamSink final : public ISinkStage, public ConfigurableStage {
       return false;
     }
 
-    if (config_.command_timeout_ms() > 0) {
-      flowpipe::v1::stages::util::ApplyRedisTimeout(context_, config_.command_timeout_ms());
-    }
+    // Without a timeout a stalled server blocks consume() forever.
+    flowpipe::v1::stages::util::ApplyRedisTimeout(context_, config_.command_timeout_ms() > 0
+                                                                ? config_.command_timeout_ms()
+                                                                : kDefaultCommandTimeoutMs);
 
     return true;
   }
@@ -159,6 +182,9 @@ class RedisStreamSink final : public ISinkStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

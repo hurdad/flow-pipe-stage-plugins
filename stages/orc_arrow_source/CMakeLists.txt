@@ -3,11 +3,6 @@ cmake_minimum_required(VERSION 3.20)
 project(stage_orc_arrow_source LANGUAGES CXX)
 
 # ------------------------------------------------------------
-# Locate installed Flow-Pipe runtime
-# ------------------------------------------------------------
-list(APPEND CMAKE_PREFIX_PATH "/opt/flow-pipe")
-
-# ------------------------------------------------------------
 # Dependencies
 # ------------------------------------------------------------
 find_package(Arrow REQUIRED)
@@ -53,10 +48,9 @@ add_library(stage_orc_arrow_source SHARED
         orc_arrow_source.cc
 )
 
-# Flow-Pipe public headers
+# Repository root, for util/ (Flow-Pipe headers come from flowpipe::flowpipe_runtime)
 target_include_directories(stage_orc_arrow_source
         PRIVATE
-        /opt/flow-pipe/include
         ${CMAKE_CURRENT_SOURCE_DIR}/../..
 )
 
@@ -65,7 +59,7 @@ target_include_directories(stage_orc_arrow_source
 # ------------------------------------------------------------
 target_link_libraries(stage_orc_arrow_source
         PRIVATE
-        Arrow::arrow_shared
+        stage_arrow_fs
         flowpipe::flowpipe_runtime
         stage_orc_arrow_source_proto
 )
@@ -96,12 +90,12 @@ set_target_properties(stage_orc_arrow_source PROPERTIES
         VISIBILITY_INLINES_HIDDEN YES
 
         # Ensure runtime .so is found relative to plugins dir
-        INSTALL_RPATH "$ORIGIN/../lib"
+        INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
 )
 
 # ------------------------------------------------------------
 # Install
 # ------------------------------------------------------------
 install(TARGETS stage_orc_arrow_source
-        LIBRARY DESTINATION /opt/flow-pipe/plugins
+        LIBRARY DESTINATION ${FLOWPIPE_PLUGIN_INSTALL_DIR}
 )

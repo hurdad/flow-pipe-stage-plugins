@@ -1,6 +1,10 @@
 # file_sink
 
 See `file_sink.proto` for full options.
+
+With `append: false` the file is truncated once, when the first payload after
+`configure()` arrives; later payloads of the stream are appended. Write errors
+(missing directory, full disk) fail the flow.
 ## Configuration
 
 ```yaml

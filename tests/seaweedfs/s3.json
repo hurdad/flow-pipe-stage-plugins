@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "flowpipe-test",
+      "credentials": [
+        {
+          "accessKey": "flowpipe-test",
+          "secretKey": "flowpipe-test-secret"
+        }
+      ],
+      "actions": ["Admin", "Read", "List", "Tagging", "Write"]
+    }
+  ]
+}

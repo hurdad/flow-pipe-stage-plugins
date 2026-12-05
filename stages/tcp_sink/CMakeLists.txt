@@ -3,11 +3,6 @@ cmake_minimum_required(VERSION 3.20)
 project(stage_tcp_sink LANGUAGES CXX)
 
 # ------------------------------------------------------------
-# Locate installed Flow-Pipe runtime
-# ------------------------------------------------------------
-list(APPEND CMAKE_PREFIX_PATH "/opt/flow-pipe")
-
-# ------------------------------------------------------------
 # Dependencies
 # ------------------------------------------------------------
 find_package(flowpipe REQUIRED)
@@ -47,13 +42,8 @@ add_library(stage_tcp_sink SHARED
         tcp_sink.cc
 )
 
-# Flow-Pipe public headers
+# Repository root, for util/ (Flow-Pipe headers come from flowpipe::flowpipe_runtime)
 # ------------------------------------------------------------
-
-target_include_directories(stage_tcp_sink
-        PRIVATE
-        /opt/flow-pipe/include
-)
 
 # ------------------------------------------------------------
 # Link against runtime shared library
@@ -92,7 +82,7 @@ set_target_properties(stage_tcp_sink PROPERTIES
         PREFIX "lib"
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN YES
-        INSTALL_RPATH "$ORIGIN/../lib"
+        INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
 )
 
 # ------------------------------------------------------------
@@ -100,5 +90,5 @@ set_target_properties(stage_tcp_sink PROPERTIES
 # ------------------------------------------------------------
 
 install(TARGETS stage_tcp_sink
-        LIBRARY DESTINATION /opt/flow-pipe/plugins
+        LIBRARY DESTINATION ${FLOWPIPE_PLUGIN_INSTALL_DIR}
 )

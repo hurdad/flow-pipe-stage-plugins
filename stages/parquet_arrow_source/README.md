@@ -10,5 +10,5 @@ See `parquet_arrow_source.proto` for full options. Key settings:
 - `path`: Parquet file path.
 - `output_type`: `OUTPUT_TYPE_TABLE` (single payload) or `OUTPUT_TYPE_RECORD_BATCH` (one payload per batch);
   both are serialized as Arrow IPC streams.
-- `filesystem`: select local, s3, gcs, hdfs, or auto-detect from URI.
+- `common.filesystem`: select local, s3, gcs, hdfs, azure, or auto-detect from URI; `common.filesystem_options` holds the per-backend settings (see [`proto/arrow/README.md`](../../proto/arrow/README.md): unset fields keep Arrow's defaults, S3 credentials, flat HDFS fields).
 - `batch_size`: optional record batch size when emitting batches.

@@ -1,8 +1,11 @@
 #include <google/protobuf/struct.pb.h>
 #include <hiredis/hiredis.h>
 
+#include <chrono>
 #include <cstring>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "flowpipe/configurable_stage.h"
@@ -19,22 +22,26 @@ using RedisStreamSourceConfig =
     flowpipe::v1::stages::redis::stream::source::v1::RedisStreamSourceConfig;
 
 namespace {
+constexpr int kDefaultBlockTimeoutMs = 1000;
+// Socket read timeout on top of the XREAD BLOCK time, so the server's empty
+// reply always arrives before the client gives up on the read.
+constexpr int kReadTimeoutMarginMs = 2000;
+
+int BlockTimeoutMs(const RedisStreamSourceConfig& config) {
+  return config.block_timeout_ms() > 0 ? config.block_timeout_ms() : kDefaultBlockTimeoutMs;
+}
+
 struct StreamMessage {
   std::string id;
   std::string payload;
 };
 
+// Parses the first entry of an XREAD reply. message.id is set whenever an
+// entry was found, so the caller can move past entries without the field;
+// returns true only when the payload field was found.
 bool ExtractStreamMessage(const redisReply* reply, const std::string& field_name,
                           StreamMessage& message) {
-  if (!reply) {
-    return false;
-  }
-
-  if (reply->type == REDIS_REPLY_NIL || reply->elements == 0) {
-    return false;
-  }
-
-  if (reply->type != REDIS_REPLY_ARRAY) {
+  if (reply->type != REDIS_REPLY_ARRAY || reply->elements == 0) {
     return false;
   }
 
@@ -79,10 +86,6 @@ bool ExtractStreamMessage(const redisReply* reply, const std::string& field_name
     return true;
   }
 
-  if (field_name.empty()) {
-    return false;
-  }
-
   return false;
 }
 
@@ -91,10 +94,10 @@ redisReply* ExecuteXRead(redisContext* context, const RedisStreamSourceConfig& c
   std::vector<std::string> args;
   args.emplace_back("XREAD");
 
-  if (config.block_timeout_ms() > 0) {
-    args.emplace_back("BLOCK");
-    args.emplace_back(std::to_string(config.block_timeout_ms()));
-  }
+  // Always block: without BLOCK an idle stream turns produce() into a busy
+  // loop of empty XREADs.
+  args.emplace_back("BLOCK");
+  args.emplace_back(std::to_string(BlockTimeoutMs(config)));
 
   if (config.count() > 0) {
     args.emplace_back("COUNT");
@@ -157,7 +160,7 @@ class RedisStreamSource final : public ISourceStage, public ConfigurableStage {
     config_ = std::move(cfg);
     last_id_ = config_.start_id().empty() ? "$" : config_.start_id();
 
-    if (!InitializeConnection()) {
+    if (!InitializeConnection() || !ResolveStartId()) {
       return false;
     }
 
@@ -169,43 +172,51 @@ class RedisStreamSource final : public ISourceStage, public ConfigurableStage {
   // ISourceStage
   // ------------------------------------------------------------
   bool produce(StageContext& ctx, Payload& payload) override {
-    if (ctx.stop.stop_requested()) {
-      FP_LOG_DEBUG("redis_stream_source stop requested, exiting");
-      return false;
+    if (config_.stream().empty()) {
+      throw std::runtime_error("redis_stream_source not configured");
     }
 
-    if (!context_) {
-      FP_LOG_ERROR("redis_stream_source connection not initialized");
-      return false;
-    }
-
-    redisReply* reply = ExecuteXRead(context_, config_, last_id_);
-    if (!reply) {
-      if (context_->err) {
-        FP_LOG_ERROR("redis_stream_source read error: " + std::string(context_->errstr));
+    // An empty XREAD (block timeout) is not end-of-stream, and a lost
+    // connection is retried: only a stop request ends the stream.
+    while (!ctx.stop.stop_requested()) {
+      if (!context_ && !InitializeConnection()) {
+        WaitBeforeRetry(ctx);
+        continue;
       }
-      return false;
+
+      redisReply* reply = ExecuteXRead(context_, config_, last_id_);
+      if (!reply) {
+        FP_LOG_WARN("redis_stream_source connection lost: " + std::string(context_->errstr));
+        ShutdownConnection();
+        continue;
+      }
+
+      if (reply->type == REDIS_REPLY_ERROR) {
+        const std::string message(reply->str, reply->len);
+        freeReplyObject(reply);
+        throw std::runtime_error("redis_stream_source XREAD failed: " + message);
+      }
+
+      StreamMessage message;
+      const bool has_message = ExtractStreamMessage(reply, config_.field_name(), message);
+      freeReplyObject(reply);
+
+      if (!message.id.empty()) {
+        // Advance even past entries without the requested field, or the
+        // same entry would be read forever.
+        last_id_ = message.id;
+      }
+
+      if (has_message) {
+        auto buffer = AllocatePayloadBuffer(message.payload.size());
+        std::memcpy(buffer.get(), message.payload.data(), message.payload.size());
+        payload = Payload(std::move(buffer), message.payload.size());
+        return true;
+      }
     }
 
-    StreamMessage message;
-    const bool has_message = ExtractStreamMessage(reply, config_.field_name(), message);
-    freeReplyObject(reply);
-
-    if (!has_message) {
-      return false;
-    }
-
-    last_id_ = message.id;
-
-    auto buffer = AllocatePayloadBuffer(message.payload.size());
-    if (!buffer) {
-      FP_LOG_ERROR("redis_stream_source failed to allocate payload");
-      return false;
-    }
-
-    std::memcpy(buffer.get(), message.payload.data(), message.payload.size());
-    payload = Payload(std::move(buffer), message.payload.size());
-    return true;
+    FP_LOG_DEBUG("redis_stream_source stop requested, exiting");
+    return false;
   }
 
  private:
@@ -224,11 +235,43 @@ class RedisStreamSource final : public ISourceStage, public ConfigurableStage {
       return false;
     }
 
-    if (config_.block_timeout_ms() > 0) {
-      flowpipe::v1::stages::util::ApplyRedisTimeout(context_, config_.block_timeout_ms());
-    }
+    flowpipe::v1::stages::util::ApplyRedisTimeout(context_,
+                                                  BlockTimeoutMs(config_) + kReadTimeoutMarginMs);
 
     return true;
+  }
+
+  // "$" means "entries added after now". Re-sending "$" with every XREAD
+  // would skip whatever arrived between two calls, so resolve it once to the
+  // stream's current last ID ("0-0" for an empty or missing stream).
+  bool ResolveStartId() {
+    if (last_id_ != "$") {
+      return true;
+    }
+    redisReply* reply = static_cast<redisReply*>(
+        redisCommand(context_, "XREVRANGE %s + - COUNT 1", config_.stream().c_str()));
+    if (!reply || reply->type != REDIS_REPLY_ARRAY) {
+      FP_LOG_ERROR("redis_stream_source failed to resolve start id" +
+                   std::string(reply && reply->str ? std::string(": ") + reply->str : ""));
+      freeReplyObject(reply);
+      return false;
+    }
+    last_id_ = "0-0";
+    if (reply->elements > 0 && reply->element[0]->type == REDIS_REPLY_ARRAY &&
+        reply->element[0]->elements > 0) {
+      const redisReply* id = reply->element[0]->element[0];
+      last_id_.assign(id->str, id->len);
+    }
+    freeReplyObject(reply);
+    return true;
+  }
+
+  void WaitBeforeRetry(StageContext& ctx) const {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(BlockTimeoutMs(config_));
+    while (!ctx.stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
   }
 
   void ShutdownConnection() {
@@ -243,6 +286,9 @@ class RedisStreamSource final : public ISourceStage, public ConfigurableStage {
 // ============================================================
 // Plugin entry points
 // ============================================================
+// Lets the runtime check that this plugin was built against compatible headers.
+FLOWPIPE_DECLARE_STAGE_ABI();
+
 extern "C" {
 
 FLOWPIPE_PLUGIN_API

@@ -8,6 +8,7 @@
 #include <arrow/ipc/api.h>
 #include <arrow/table.h>
 #include <google/protobuf/struct.pb.h>
+#include <google/protobuf/util/json_util.h>
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -36,6 +37,27 @@ inline google::protobuf::Struct BuildPathConfig(const std::filesystem::path& pat
   google::protobuf::Struct config;
   (*config.mutable_fields())["path"].set_string_value(path.string());
   return config;
+}
+
+// Stage config from JSON (as a flow file's `config:` block would be), with
+// "path" set separately so temp paths need no escaping.
+inline google::protobuf::Struct ConfigFromJson(const std::string& json,
+                                               const std::filesystem::path& path = {}) {
+  google::protobuf::Struct config;
+  auto status = google::protobuf::util::JsonStringToMessage(json, &config);
+  EXPECT_TRUE(status.ok()) << json << ": " << status.ToString();
+  if (!path.empty()) {
+    (*config.mutable_fields())["path"].set_string_value(path.string());
+  }
+  return config;
+}
+
+// A payload that is not an Arrow IPC stream.
+inline flowpipe::Payload GarbagePayload() {
+  const std::string bytes = "this is not an arrow ipc stream";
+  auto buffer = flowpipe::AllocatePayloadBuffer(bytes.size());
+  std::memcpy(buffer.get(), bytes.data(), bytes.size());
+  return flowpipe::Payload(std::move(buffer), bytes.size());
 }
 
 inline void AddCommonCompression(google::protobuf::Struct* config,

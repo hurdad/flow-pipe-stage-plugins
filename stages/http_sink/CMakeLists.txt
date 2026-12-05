@@ -3,16 +3,14 @@ cmake_minimum_required(VERSION 3.20)
 project(stage_http_sink LANGUAGES CXX)
 
 # ------------------------------------------------------------
-# Locate installed Flow-Pipe runtime
-# ------------------------------------------------------------
-list(APPEND CMAKE_PREFIX_PATH "/opt/flow-pipe")
-
-# ------------------------------------------------------------
 # Dependencies
 # ------------------------------------------------------------
 find_package(flowpipe REQUIRED)
 find_package(Protobuf REQUIRED)
 find_package(PkgConfig REQUIRED)
+# curlpp's headers call libcurl directly (curl_easy_setopt in inline
+# templates), so the plugin must link libcurl itself.
+find_package(CURL REQUIRED)
 pkg_check_modules(CURLPP QUIET IMPORTED_TARGET libcurlpp)
 
 if (CURLPP_FOUND)
@@ -68,13 +66,8 @@ add_library(stage_http_sink SHARED
         http_sink.cc
 )
 
-# Flow-Pipe public headers
+# Repository root, for util/ (Flow-Pipe headers come from flowpipe::flowpipe_runtime)
 # ------------------------------------------------------------
-
-target_include_directories(stage_http_sink
-        PRIVATE
-        /opt/flow-pipe/include
-)
 
 # ------------------------------------------------------------
 # Link against runtime shared library
@@ -85,6 +78,7 @@ target_link_libraries(stage_http_sink
         flowpipe::flowpipe_runtime
         stage_http_sink_proto
         ${CURLPP_TARGET}
+        CURL::libcurl
 )
 
 # ------------------------------------------------------------
@@ -114,7 +108,7 @@ set_target_properties(stage_http_sink PROPERTIES
         PREFIX "lib"
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN YES
-        INSTALL_RPATH "$ORIGIN/../lib"
+        INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
 )
 
 # ------------------------------------------------------------
@@ -122,5 +116,5 @@ set_target_properties(stage_http_sink PROPERTIES
 # ------------------------------------------------------------
 
 install(TARGETS stage_http_sink
-        LIBRARY DESTINATION /opt/flow-pipe/plugins
+        LIBRARY DESTINATION ${FLOWPIPE_PLUGIN_INSTALL_DIR}
 )

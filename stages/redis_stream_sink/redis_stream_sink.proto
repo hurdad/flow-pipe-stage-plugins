@@ -34,6 +34,6 @@ message RedisStreamSinkConfig {
   // Entry id (default: *)
   string id = 10;
 
-  // Command timeout (ms)
+  // Command timeout in ms (default: 5000)
   int32 command_timeout_ms = 11;
 }

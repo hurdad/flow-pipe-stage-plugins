@@ -20,6 +20,7 @@ enum FileSystem {
   FILE_SYSTEM_S3 = 2;
   FILE_SYSTEM_GCS = 3;
   FILE_SYSTEM_HDFS = 4;
+  FILE_SYSTEM_AZURE = 5;
 }
 
 // Arrow Supported compressions

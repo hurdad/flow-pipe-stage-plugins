@@ -3,11 +3,6 @@ cmake_minimum_required(VERSION 3.20)
 project(stage_parquet_arrow_sink LANGUAGES CXX)
 
 # ------------------------------------------------------------
-# Locate installed Flow-Pipe runtime
-# ------------------------------------------------------------
-list(APPEND CMAKE_PREFIX_PATH "/opt/flow-pipe")
-
-# ------------------------------------------------------------
 # Dependencies
 # ------------------------------------------------------------
 find_package(Arrow REQUIRED)
@@ -53,10 +48,9 @@ add_library(stage_parquet_arrow_sink SHARED
         parquet_arrow_sink.cc
 )
 
-# Flow-Pipe public headers
+# Repository root, for util/ (Flow-Pipe headers come from flowpipe::flowpipe_runtime)
 target_include_directories(stage_parquet_arrow_sink
         PRIVATE
-        /opt/flow-pipe/include
         ${CMAKE_CURRENT_SOURCE_DIR}/../..
 )
 
@@ -65,7 +59,10 @@ target_include_directories(stage_parquet_arrow_sink
 # ------------------------------------------------------------
 target_link_libraries(stage_parquet_arrow_sink
         PRIVATE
-        Arrow::arrow_shared
+        stage_arrow_fs
+        Parquet::parquet_shared
+        ArrowDataset::arrow_dataset_shared
+        ArrowCompute::arrow_compute_shared
         flowpipe::flowpipe_runtime
         stage_parquet_arrow_sink_proto
 )
@@ -96,12 +93,12 @@ set_target_properties(stage_parquet_arrow_sink PROPERTIES
         VISIBILITY_INLINES_HIDDEN YES
 
         # Ensure runtime .so is found relative to plugins dir
-        INSTALL_RPATH "$ORIGIN/../lib"
+        INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
 )
 
 # ------------------------------------------------------------
 # Install
 # ------------------------------------------------------------
 install(TARGETS stage_parquet_arrow_sink
-        LIBRARY DESTINATION /opt/flow-pipe/plugins
+        LIBRARY DESTINATION ${FLOWPIPE_PLUGIN_INSTALL_DIR}
 )
