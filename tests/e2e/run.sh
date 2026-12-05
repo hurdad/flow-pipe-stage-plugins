@@ -857,6 +857,14 @@ run_scenario() {
   RESULTS+=("$line")
   echo "$line"
   if [[ $status == FAIL ]]; then
+    # One short reason per failed scenario, published by CI as an annotation
+    # (job logs need a signed-in user; annotations are public): the driver's
+    # own messages plus the runtime's errors, without the per-stage info noise.
+    {
+      grep -vE "\] \[info\] " "$log" | tail -n 40
+      cat "$E2E_LOG_DIR"/fpe2e-rt-"$SCEN"-*.log 2>/dev/null |
+        grep -E "\[(error|critical|warning)\]" | sort -u | head -n 20
+    } >"$E2E_LOG_DIR/$SCEN.failure" || true
     echo "----- $SCEN: driver/run log -----"
     tail -n 80 "$log"
     local f

@@ -300,6 +300,14 @@ jobs:
           fi
           # Job logs need a signed-in GitHub user; annotations are public.
           # Publish the tail of the script output.
+          # One annotation per failed scenario (tests/e2e/run.sh writes
+          # <scenario>.failure), then the tail of the whole run.
+          for f in "$E2E_LOG_DIR"/*.failure; do
+            [ -f "$f" ] || continue
+            msg=$(head -c 30000 "$f")
+            msg=${msg//'%'/'%25'}; msg=${msg//$'\r'/'%0D'}; msg=${msg//$'\n'/'%0A'}
+            echo "::error title=e2e $(basename "$f" .failure)::${msg}"
+          done
           out=$(tail -n 60 e2e.log)
           out=${out//'%'/'%25'}; out=${out//$'\r'/'%0D'}; out=${out//$'\n'/'%0A'}
           echo "::error title=tests/e2e/run.sh failed::${out}"
