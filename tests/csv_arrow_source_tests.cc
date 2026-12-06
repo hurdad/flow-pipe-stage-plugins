@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -197,6 +198,62 @@ TEST(CsvArrowSourceTest, EmitsRecordBatchesUntilExhausted) {
   }
   EXPECT_EQ(rows, 2000);
   EXPECT_GT(batches, 1) << "a small block size gives several batches";
+}
+
+TEST(CsvArrowSourceTest, RecordBatchesAreReadLazily) {
+  // A bad value far into the file: the whole file used to be read in
+  // configure(), so configure() failed. Streaming, configure() only reads
+  // the first block; the batches before the bad row come out, then produce()
+  // throws so the flow fails instead of ending as if the file were complete.
+  auto path = MakeTempPath("lazy.csv");
+  {
+    std::ofstream out(path);
+    out << "id,name\n";
+    for (int i = 0; i < 5000; ++i) {
+      out << i << ",row" << i << "\n";
+    }
+    out << "not-a-number,bad\n";
+  }
+  CsvArrowSource stage;
+  ASSERT_TRUE(stage.configure(ConfigFromJson(
+      R"({"output_type": "OUTPUT_TYPE_RECORD_BATCH",
+          "read_options": {"use_threads": false, "block_size": 4096},
+          "convert_options": {"column_types": {"id": {"type": "DATA_TYPE_INT64"}}}})",
+      path)));
+
+  flowpipe::StageContext ctx;
+  flowpipe::Payload payload;
+  int64_t rows = 0;
+  bool threw = false;
+  try {
+    while (stage.produce(ctx, payload)) {
+      rows += ReadTableFromPayload(payload)->num_rows();
+    }
+  } catch (const std::runtime_error& ex) {
+    threw = true;
+    EXPECT_NE(std::string(ex.what()).find("not-a-number"), std::string::npos) << ex.what();
+  }
+  EXPECT_TRUE(threw);
+  EXPECT_GT(rows, 0) << "batches before the bad row are emitted";
+  EXPECT_LT(rows, 5000);
+}
+
+TEST(CsvArrowSourceTest, RecordBatchStreamEndsAndRestartsOnReconfigure) {
+  auto path = MakeTempPath("restart.csv");
+  std::ofstream(path) << "id,name\n1,alpha\n2,beta\n";
+  const auto config = ConfigFromJson(R"({"output_type": "OUTPUT_TYPE_RECORD_BATCH"})", path);
+  CsvArrowSource stage;
+  ASSERT_TRUE(stage.configure(config));
+  flowpipe::StageContext ctx;
+  flowpipe::Payload payload;
+  ASSERT_TRUE(stage.produce(ctx, payload));
+  EXPECT_EQ(ReadTableFromPayload(payload)->num_rows(), 2);
+  EXPECT_FALSE(stage.produce(ctx, payload));
+  EXPECT_FALSE(stage.produce(ctx, payload)) << "stays exhausted";
+
+  ASSERT_TRUE(stage.configure(config));
+  ASSERT_TRUE(stage.produce(ctx, payload)) << "reconfigure reopens the file";
+  EXPECT_EQ(ReadTableFromPayload(payload)->num_rows(), 2);
 }
 
 TEST(CsvArrowSourceTest, ConfigureFailures) {

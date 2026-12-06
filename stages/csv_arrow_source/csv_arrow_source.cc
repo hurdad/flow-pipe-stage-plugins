@@ -10,8 +10,8 @@
 
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 #include <string>
-#include <vector>
 
 #include "csv_arrow_source.pb.h"
 #include "flowpipe/configurable_stage.h"
@@ -217,9 +217,8 @@ class CsvArrowSource final : public ISourceStage, public ConfigurableStage {
     }
 
     config_ = std::move(cfg);
-    record_batches_.clear();
+    stream_.reset();
     table_.reset();
-    batch_index_ = 0;
     table_emitted_ = false;
 
     auto read_options = BuildReadOptions(config_);
@@ -262,6 +261,24 @@ class CsvArrowSource final : public ISourceStage, public ConfigurableStage {
     }
 
     arrow::io::IOContext io_context = arrow::io::default_io_context();
+
+    // Record batches are streamed: the reader parses one block per produce()
+    // call, so memory stays at a few blocks whatever the file size. (Reading
+    // the whole file here first held all of it in memory before the first
+    // batch went out.) Table mode reads the whole file by definition.
+    if (config_.output_type() == flowpipe_arrow::common::OUTPUT_TYPE_RECORD_BATCH) {
+      auto stream_result = arrow::csv::StreamingReader::Make(
+          io_context, *input_stream_result, read_options, parse_options, convert_options);
+      if (!stream_result.ok()) {
+        FP_LOG_ERROR("csv_arrow_source failed to create reader: " +
+                     stream_result.status().ToString());
+        return false;
+      }
+      stream_ = *stream_result;
+      FP_LOG_INFO("csv_arrow_source configured");
+      return true;
+    }
+
     auto reader_result = arrow::csv::TableReader::Make(
         io_context, *input_stream_result, read_options, parse_options, convert_options);
     if (!reader_result.ok()) {
@@ -278,22 +295,6 @@ class CsvArrowSource final : public ISourceStage, public ConfigurableStage {
 
     table_ = *table_result;
 
-    if (config_.output_type() == flowpipe_arrow::common::OUTPUT_TYPE_RECORD_BATCH) {
-      arrow::TableBatchReader reader(*table_);
-      std::shared_ptr<arrow::RecordBatch> batch;
-      while (true) {
-        auto status = reader.ReadNext(&batch);
-        if (!status.ok()) {
-          FP_LOG_ERROR("csv_arrow_source failed reading batches: " + status.ToString());
-          return false;
-        }
-        if (!batch) {
-          break;
-        }
-        record_batches_.push_back(batch);
-      }
-    }
-
     FP_LOG_INFO("csv_arrow_source configured");
     return true;
   }
@@ -307,27 +308,38 @@ class CsvArrowSource final : public ISourceStage, public ConfigurableStage {
       return false;
     }
 
-    if (!table_) {
-      FP_LOG_ERROR("csv_arrow_source table not loaded");
-      return false;
-    }
-
     std::shared_ptr<arrow::Buffer> buffer;
     if (config_.output_type() == flowpipe_arrow::common::OUTPUT_TYPE_RECORD_BATCH) {
-      if (batch_index_ >= record_batches_.size()) {
+      if (!stream_) {
+        FP_LOG_ERROR("csv_arrow_source reader not open");
+        return false;
+      }
+      std::shared_ptr<arrow::RecordBatch> batch;
+      auto status = stream_->ReadNext(&batch);
+      if (!status.ok()) {
+        // A parse or I/O error part-way through the file must fail the flow,
+        // not end the stream as if the file were complete.
+        throw std::runtime_error("csv_arrow_source failed reading " + config_.path() + ": " +
+                                 status.ToString());
+      }
+      if (!batch) {
         FP_LOG_DEBUG("csv_arrow_source finished record batches");
+        stream_.reset();
         return false;
       }
 
-      auto buffer_result = SerializeRecordBatch(record_batches_[batch_index_]);
+      auto buffer_result = SerializeRecordBatch(batch);
       if (!buffer_result.ok()) {
         FP_LOG_ERROR("csv_arrow_source failed to serialize record batch: " +
                      buffer_result.status().ToString());
         return false;
       }
       buffer = *buffer_result;
-      ++batch_index_;
     } else {
+      if (!table_) {
+        FP_LOG_ERROR("csv_arrow_source table not loaded");
+        return false;
+      }
       if (table_emitted_) {
         FP_LOG_DEBUG("csv_arrow_source table already emitted");
         return false;
@@ -361,8 +373,7 @@ class CsvArrowSource final : public ISourceStage, public ConfigurableStage {
  private:
   CsvArrowSourceConfig config_{};
   std::shared_ptr<arrow::Table> table_{};
-  std::vector<std::shared_ptr<arrow::RecordBatch>> record_batches_{};
-  size_t batch_index_{0};
+  std::shared_ptr<arrow::csv::StreamingReader> stream_{};
   bool table_emitted_{false};
 };
 
